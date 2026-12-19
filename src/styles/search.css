@@ -46,6 +46,12 @@
 .catalog-search-grid {
     display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 10px;
 }
+.catalog-search-more {
+    display: grid; justify-items: center; gap: 12px; margin-top: 24px;
+    color: var(--text-secondary); font-size: 14px; text-align: center;
+}
+.catalog-search-more button { min-width: 150px; min-height: 44px; }
+.catalog-search-more button:disabled { cursor: wait; opacity: .7; }
 .catalog-search-message {
     display: flex; flex-direction: column; align-items: center; gap: 12px;
     text-align: center; color: var(--text-secondary); padding: 40px 0; font-size: 14px;

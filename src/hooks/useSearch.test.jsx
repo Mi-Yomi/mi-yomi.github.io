@@ -118,3 +118,79 @@ it('discards an unfinished category on close, without showing a stale result', a
     expect(result.current.searchResults).toBeNull();
     expect(result.current.searchHistory).toEqual([]);
 });
+
+it('fetches the next page only on demand, preserving the other category and removing duplicates', async () => {
+    api.mockResolvedValueOnce({ results: [{ id: 1 }, { id: 2 }], total_pages: 2 })
+        .mockResolvedValueOnce({ results: [{ id: 1 }], total_pages: 1 })
+        .mockResolvedValueOnce({ results: [{ id: 2 }, { id: 3 }], total_pages: 2 });
+    const { result } = renderHook(() => useSearch('u1'));
+    act(() => { result.current.setSearchOpen(true); result.current.setQuery('A & B'); });
+    await tick();
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(result.current.searchPages.movie.next).toBe(2);
+    expect(result.current.searchPages.tv.next).toBeNull();
+    await act(() => result.current.loadMoreSearch('movie'));
+    expect(api).toHaveBeenLastCalledWith('/search/movie?query=A%20%26%20B&page=2');
+    expect(result.current.searchResults.movie.map(item => item.id)).toEqual([1, 2, 3]);
+    expect(result.current.searchResults.tv).toEqual([{ id: 1, media_type: 'tv' }]);
+    expect(result.current.searchPages.movie.next).toBeNull();
+    await act(() => result.current.loadMoreSearch('movie'));
+    expect(api).toHaveBeenCalledTimes(3);
+});
+
+it('preserves the results on a failed page and retries that same genre and year', async () => {
+    api.mockResolvedValueOnce({ results: [] })
+        .mockResolvedValueOnce({ results: [{ id: 8 }], total_pages: 3 })
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ results: [{ id: 9 }], total_pages: 3 });
+    const { result } = renderHook(useSearch);
+    act(() => { result.current.setSearchOpen(true); result.current.setSearchFilters({ genre: '28', from: '2013' }); });
+    await tick();
+    await act(() => result.current.loadMoreSearch('tv'));
+    expect(result.current.searchPages.tv.failed).toBe(true);
+    expect(result.current.searchResults.tv.map(item => item.id)).toEqual([8]);
+    await act(() => result.current.loadMoreSearch('tv'));
+    const first = api.mock.calls[1][0];
+    expect(first).toContain('with_genres=10759');
+    expect(first).toContain('first_air_date.gte=2013-01-01');
+    expect(api.mock.calls.slice(2)).toEqual([[first + '&page=2'], [first + '&page=2']]);
+    expect(result.current.searchResults.tv.map(item => item.id)).toEqual([8, 9]);
+    expect(result.current.searchPages.tv.next).toBe(3);
+});
+
+it('keeps a later page accessible when local filters hide all earlier results', async () => {
+    api.mockResolvedValueOnce({ results: [{ id: 8, vote_average: 4 }], total_pages: 2 })
+        .mockResolvedValueOnce({ results: [] })
+        .mockResolvedValueOnce({ results: [{ id: 9, vote_average: 9 }], total_pages: 2 });
+    const { result } = renderHook(useSearch);
+    act(() => { result.current.setSearchOpen(true); result.current.setQuery('love'); });
+    await tick();
+    act(() => result.current.setSearchFilters({ rating: '8' }));
+    expect(result.current.searchResults.movie).toEqual([]);
+    expect(result.current.searchPages.movie.next).toBe(2);
+    await act(() => result.current.loadMoreSearch('movie'));
+    expect(result.current.searchResults.movie.map(item => item.id)).toEqual([9]);
+    act(() => result.current.setSearchFilters(null));
+    expect(result.current.searchResults.movie).toHaveLength(2);
+    expect(api).toHaveBeenCalledTimes(3);
+});
+
+it('ignores a late page after the query changes and prevents a second request while loading', async () => {
+    let finish;
+    api.mockResolvedValue({ results: [{ id: 77 }] })
+        .mockResolvedValueOnce({ results: [{ id: 8 }], total_pages: 3 })
+        .mockResolvedValueOnce({ results: [] })
+        .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { result } = renderHook(useSearch);
+    act(() => { result.current.setSearchOpen(true); result.current.setQuery('old'); });
+    await tick();
+    act(() => { result.current.loadMoreSearch('movie'); });
+    expect(result.current.searchPages.movie.loading).toBe(true);
+    await act(() => result.current.loadMoreSearch('movie'));
+    expect(api).toHaveBeenCalledTimes(3);
+    act(() => result.current.setQuery('new'));
+    await tick();
+    await act(async () => finish({ results: [{ id: 9 }], total_pages: 3 }));
+    expect(result.current.searchResults.movie).toEqual([{ id: 77, media_type: 'movie' }]);
+    expect(result.current.searchPages.movie.next).toBeNull();
+});

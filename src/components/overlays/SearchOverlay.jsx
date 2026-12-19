@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext.jsx';
 import { I } from '../../lib/icons.jsx';
 import { GENRE_NAMES } from '../../lib/utils.js';
@@ -85,7 +85,31 @@ function Suggestions({ selectGenre }) {
 }
 
 function Results() {
-    const { query, searchResults, searchFilterType, setSearchFilterType, retrySearch, scrollToTop } = useApp();
+    const {
+        query, searchResults, searchPages, loadMoreSearch, searchFilters,
+        searchFilterType, setSearchFilterType, retrySearch, scrollToTop,
+    } = useApp();
+    const focusAfterLoad = useRef(null);
+    function rememberFocus(event, seen = []) {
+        if (event.detail === 0) {
+            focusAfterLoad.current = {
+                section: event.currentTarget.closest('section'),
+                ids: new Set(seen.map(item => item.id)),
+            };
+        }
+    }
+
+    // Keyboard activation removes or disables the button. Continue at the first new title.
+    useLayoutEffect(() => {
+        const target = focusAfterLoad.current;
+        if (!target || searchPages?.[searchFilterType]?.loading) return;
+        focusAfterLoad.current = null;
+        if (!target.section.isConnected || document.activeElement !== document.body) return;
+        const index = searchResults?.[searchFilterType]?.findIndex(item => !target.ids.has(item.id));
+        const tile = target.section.querySelectorAll('.tile-open')[index];
+        (tile || target.section.querySelector('.catalog-search-more button'))?.focus();
+    }, [searchResults, searchFilterType, searchPages]);
+
     const all = searchFilterType === 'all';
     const visible = all ? ['tv', 'movie'] : [searchFilterType];
     if (query.trim().length === 1) {
@@ -95,7 +119,8 @@ function Results() {
     const pending = visible.filter(type => searchResults[type] === undefined);
     const failed = visible.filter(type => searchResults[type] === null);
     // Append a slower category below the results already under the pointer.
-    const found = Object.keys(searchResults).filter(type => visible.includes(type) && searchResults[type]?.length);
+    const found = Object.keys(searchResults).filter(type =>
+        visible.includes(type) && (searchResults[type]?.length || searchPages[type]?.next));
     if (!pending.length && !failed.length && !found.length) {
         return <div className="catalog-search-message" role="status">{I.search}Ничего не найдено</div>;
     }
@@ -103,21 +128,41 @@ function Results() {
         <>
             {found.map(type => {
                 const items = searchResults[type];
+                const page = searchPages[type];
+                const showTotal = page.next && page.total > items.length && !(query.trim() && searchFilters);
                 return (
                     <section key={type}>
                         <div className="catalog-search-heading">
                             <h2>{types[type]}</h2>
-                            {all && items.length > 1 && (
+                            {all && (items.length > 1 || page.next) && (
                                 <button aria-label={'Показать все ' + types[type].toLowerCase()}
-                                    onClick={() => { setSearchFilterType(type); scrollToTop(); }}>
+                                    onClick={event => {
+                                        rememberFocus(event);
+                                        setSearchFilterType(type);
+                                        scrollToTop();
+                                    }}>
                                     Показать все <span aria-hidden="true">›</span>
                                 </button>
                             )}
-                            {!all && <span>{items.length}</span>}
+                            {!all && <span role="status">{showTotal ? items.length + ' из ' + page.total : items.length}</span>}
                         </div>
-                        {all ? <TitleRow items={items} /> : (
+                        {!items.length ? (
+                            <p className="catalog-search-message">Среди загруженных результатов нет совпадений по фильтрам.</p>
+                        ) : all ? <TitleRow items={items} /> : (
                             <div className="catalog-search-grid">
                                 {items.map(item => <TitleTile key={item.id} item={item} />)}
+                            </div>
+                        )}
+                        {!all && page.next && (
+                            <div className="catalog-search-more">
+                                {page.failed && <span role="alert">Не удалось загрузить следующую страницу.</span>}
+                                <button type="button" className="catalog-search-pill" disabled={page.loading}
+                                    onClick={event => {
+                                        rememberFocus(event, items);
+                                        loadMoreSearch(type);
+                                    }}>
+                                    {page.loading ? 'Загружаем…' : page.failed ? 'Повторить' : 'Показать ещё'}
+                                </button>
                             </div>
                         )}
                     </section>

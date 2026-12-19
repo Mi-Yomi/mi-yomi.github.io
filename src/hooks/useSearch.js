@@ -43,6 +43,19 @@ function refine(items, type, { genre, from, to, rating, sort }) {
     return matches.sort((a, b) => (b[sort] || 0) - (a[sort] || 0));
 }
 
+async function fetchPage(type, path, page = 1) {
+    const url = page === 1 ? path : path + '&page=' + page;
+    const response = await api(url).catch(() => null);
+    if (!Array.isArray(response?.results)) return null;
+    return {
+        path,
+        total: response.total_results,
+        items: response.results.filter(Boolean).map(item => ({ ...item, media_type: type })),
+        // TMDB rejects pages above 500 even when total_pages is larger.
+        next: page < Math.min(response.total_pages, 500) ? page + 1 : null,
+    };
+}
+
 export default function useSearch(userId) {
     const historyKey = userId ? HISTORY_KEY + '_' + userId : null;
     const [searchOpen, changeOpen] = useState(false);
@@ -89,10 +102,9 @@ export default function useSearch(userId) {
         let active = true;
         const load = async type => {
             const path = discover ? discoverPath(type, discover) : '/search/' + type + '?query=' + encodeURIComponent(term);
-            const response = await api(path).catch(() => null);
-            const items = Array.isArray(response?.results) ? response.results.filter(Boolean).map(item => ({ ...item, media_type: type })) : null;
-            if (active) setData(prev => ({ ...prev, [type]: items }));
-            return items;
+            const page = await fetchPage(type, path);
+            if (active) setData(prev => ({ ...prev, [type]: page }));
+            return page?.items;
         };
         const timer = setTimeout(async () => {
             const [movie, tv] = await Promise.all([load('movie'), load('tv')]);
@@ -108,15 +120,34 @@ export default function useSearch(userId) {
         };
     }, [searchOpen, term, discover, retry]);
 
+    async function loadMoreSearch(type) {
+        const current = data?.[type];
+        if (!current?.next || current.loading) return;
+        const loading = { ...current, loading: true, failed: false };
+        setData(prev => prev?.[type] === current ? { ...prev, [type]: loading } : prev);
+        const page = await fetchPage(type, current.path, current.next);
+        setData(prev => {
+            // Keep the other category. A new search or a closed overlay has replaced this page.
+            if (prev?.[type] !== loading) return prev;
+            if (!page) return { ...prev, [type]: { ...current, failed: true } };
+            const items = new Map([...current.items, ...page.items].map(item => [item.id, item]));
+            return { ...prev, [type]: { ...page, items: [...items.values()] } };
+        });
+    }
+
     const searchResults = useMemo(() => {
-        if (!term || !data || !searchFilters) return data;
-        return Object.fromEntries(Object.entries(data).map(([type, items]) => [type, refine(items, type, searchFilters)]));
+        if (!data) return null;
+        return Object.fromEntries(Object.entries(data).map(([type, page]) => {
+            const items = page?.items ?? null;
+            return [type, term && searchFilters ? refine(items, type, searchFilters) : items];
+        }));
     }, [data, term, searchFilters]);
 
     return {
         searchOpen, setSearchOpen, query, setQuery,
         searchFilterType, setSearchFilterType, searchFilters, setSearchFilters,
         searchHistory, clearSearchHistory: () => setHistory({ key: historyKey, terms: [] }),
-        searchResults, retrySearch: () => setRetry(value => value + 1),
+        searchResults, searchPages: data, loadMoreSearch,
+        retrySearch: () => setRetry(value => value + 1),
     };
 }
