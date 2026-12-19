@@ -1,0 +1,104 @@
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import useAuth from './useAuth.js';
+import useContent from './useContent.js';
+import useManga from './useManga.js';
+import { supabase } from '../lib/api/supabase.js';
+
+const key = 'hades_local_api_token';
+const user = { id: 'test-id', email: 'test@example.invalid' };
+
+afterEach(() => {
+    localStorage.clear();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+});
+
+it('keeps the saved login on a temporary session error and clears an expired token', async () => {
+    localStorage.setItem(key, 'saved');
+    vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+        .mockResolvedValueOnce(Response.json({ session: null })));
+    expect((await supabase.auth.getSession()).error).toBeTruthy();
+    expect(localStorage.getItem(key)).toBe('saved');
+    expect((await supabase.auth.getSession()).data.session).toBeNull();
+    expect(localStorage.getItem(key)).toBeNull();
+});
+
+it('never inserts a profile or grants access when the profile read fails', async () => {
+    localStorage.setItem(key, 'saved');
+    const fetch = vi.fn()
+        .mockResolvedValueOnce(Response.json({ session: { user } }))
+        .mockImplementation(async () => Response.json({}, { status: 503 }));
+    vi.stubGlobal('fetch', fetch);
+    const { result } = renderHook(useAuth);
+    await waitFor(() => expect(result.current.startupError).toBeTruthy());
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(result.current.userApproved).toBe(false);
+    expect(result.current.userProfile).toBeNull();
+});
+
+it('creates a missing profile only after an empty read and honours its approval status', async () => {
+    localStorage.setItem(key, 'saved');
+    const fetch = vi.fn()
+        .mockResolvedValueOnce(Response.json({ session: { user } }))
+        .mockResolvedValueOnce(Response.json({ data: [] }))
+        .mockResolvedValueOnce(Response.json({ data: [{ ...user, status: 'pending' }] }));
+    vi.stubGlobal('fetch', fetch);
+    const { result } = renderHook(useAuth);
+    await waitFor(() => expect(result.current.userProfile?.id).toBe(user.id));
+    expect(JSON.parse(fetch.mock.calls[2][1].body).action).toBe('insert');
+    expect(result.current.userApproved).toBe(false);
+});
+
+it('hydrates manga from the verified profile without a duplicate read or unchanged writes', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const profile = { ...user, manga_state: { read: { test: { 1: 97 } }, seconds: 100 } };
+    renderHook(() => useManga(null, profile));
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    expect(JSON.parse(localStorage.getItem('hades_manga_read')).test[1]).toBe(97);
+    expect(fetch).not.toHaveBeenCalled();
+});
+
+it('merges newer local progress before syncing it to the same profile', async () => {
+    vi.useFakeTimers();
+    localStorage.setItem('hades_manga_read', JSON.stringify({ test: { 1: 99 } }));
+    const fetch = vi.fn().mockResolvedValue(Response.json({ data: [] }));
+    vi.stubGlobal('fetch', fetch);
+    const profile = { ...user, manga_state: { read: { test: { 1: 95, 2: 50 } } } };
+    renderHook(() => useManga(null, profile));
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const payload = JSON.parse(fetch.mock.calls[0][1].body);
+    expect(payload.filters).toEqual([{ op: 'eq', key: 'id', value: user.id }]);
+    expect(payload.values.manga_state.read.test).toEqual({ 1: 99, 2: 50 });
+});
+
+it('aborts a stalled session check instead of silently switching to login', async () => {
+    vi.useFakeTimers();
+    localStorage.setItem(key, 'saved');
+    const fetch = vi.fn((_url, { signal }) => new Promise((_, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason));
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const { result } = renderHook(useAuth);
+    await act(() => vi.advanceTimersByTimeAsync(8100));
+    expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(result.current.startupError).toBeTruthy();
+    expect(localStorage.getItem(key)).toBe('saved');
+});
+
+it('shows trending without waiting for popular and only requests TV on its tab', async () => {
+    const fetch = vi.fn(async url => {
+        if (url.includes('/movie/popular')) return new Promise(() => {});
+        return Response.json({ results: [{ id: 42, backdrop_path: '/bg' }] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const { result, rerender } = renderHook(tab => useContent(user, vi.fn(), tab), { initialProps: 'home' });
+    await waitFor(() => expect(result.current.trending[0]?.id).toBe(42));
+    expect(fetch.mock.calls.some(([url]) => url.includes('/tv/'))).toBe(false);
+    rerender('tv');
+    await waitFor(() => expect(result.current.tvTrending[0]?.id).toBe(42));
+});

@@ -14,14 +14,14 @@ const HeroCarousel = memo(function HeroCarousel({
     btnStyle,
     defaultType,
 }) {
-    const { trending, heroIndex, openDetails, favorites, toggleFavorite, setHeroIndex } = useApp();
+    const { trending, heroIndex, openDetails, favorites, toggleFavorite, setHeroIndex, dataLoading, catalogError, retryCatalog } = useApp();
     const tg = window.Telegram?.WebApp;
     const touchRef = useRef({ startX: 0, startY: 0 });
 
     const items = externalItems || trending;
-    const activeIdx = externalIndex ?? heroIndex;
     const setIdx = externalSetIndex || setHeroIndex;
     const maxSlides = Math.min(items.length, 5);
+    const activeIdx = (externalIndex ?? heroIndex) % (maxSlides || 1);
 
     const handleTouchStart = useCallback((e) => {
         touchRef.current.startX = e.touches[0].clientX;
@@ -38,7 +38,15 @@ const HeroCarousel = memo(function HeroCarousel({
         }
     }, [maxSlides, setIdx, tg]);
 
-    if (items.length === 0) return <div className="skeleton-hero"></div>;
+    if (!items.length) {
+        if (catalogError) return (
+            <div className="skeleton-hero catalog-error" role="alert">
+                Не удалось загрузить каталог
+                <button className="hero-btn" onClick={retryCatalog}>Повторить</button>
+            </div>
+        );
+        return dataLoading ? <div className="skeleton-hero"></div> : null;
+    }
 
     return (
         <div className="hero-carousel" onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
@@ -46,8 +54,10 @@ const HeroCarousel = memo(function HeroCarousel({
                 const type = item.media_type || defaultType || (item.first_air_date ? 'tv' : 'movie');
                 return (
                     <div key={item.id} className={`hero-slide ${activeIdx === idx ? 'active' : ''}`}
+                        inert={activeIdx === idx ? undefined : ''}
                         onClick={() => openDetails(item, type)}>
-                        <div className="hero-bg" style={{ backgroundImage: `url(${BACKDROP}${item.backdrop_path})` }}></div>
+                        {item.backdrop_path && [activeIdx, (activeIdx + 1) % maxSlides, (activeIdx + maxSlides - 1) % maxSlides].includes(idx) &&
+                            <div className="hero-bg" style={{ backgroundImage: `url(${BACKDROP}${item.backdrop_path})` }}></div>}
                         <div className="hero-grad"></div>
                         <div className="hero-content">
                             <div className="hero-badge" style={badgeStyle ? { background: badgeStyle } : undefined}>

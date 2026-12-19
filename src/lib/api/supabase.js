@@ -25,14 +25,22 @@ async function request(path, body = {}) {
     const headers = { 'Content-Type': 'application/json' };
     const t = token();
     if (t) headers.Authorization = `Bearer ${t}`;
-    const res = await fetch(`${HADES_API_URL}${path}`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) return { data: null, error: { message: json.error || `HTTP ${res.status}`, status: res.status }, count: null };
-    return { data: json.data ?? json, error: null, count: json.count ?? null };
+    const startup = path === '/auth/session' || (body.table === 'profiles' && ['select', 'insert'].includes(body.action));
+    const controller = startup ? new AbortController() : null;
+    const timer = controller && setTimeout(() => controller.abort(), 8000);
+    try {
+        const res = await fetch(`${HADES_API_URL}${path}`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body),
+            signal: controller?.signal,
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json) return { data: null, error: { message: json?.error || `HTTP ${res.status}`, status: res.status }, count: null };
+        return { data: json.data ?? json, error: null, count: json.count ?? null };
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 function normalizeSession(payload) {
@@ -151,9 +159,14 @@ export const supabase = {
             consumeOAuthTokenFromUrl();
             if (!token()) return { data: { session: null }, error: null };
             const res = await request('/auth/session', {});
-            if (res.error) { setToken(''); return { data: { session: null }, error: null }; }
-            const session = normalizeSession(res.data);
-            return { data: { session }, error: null };
+            if (res.error?.status === 401 || res.data?.session === null) {
+                setToken('');
+                return { data: { session: null }, error: null };
+            }
+            if (!res.data?.session?.user?.id) {
+                return { data: { session: null }, error: res.error || { message: 'Не удалось проверить вход' } };
+            }
+            return { data: { session: normalizeSession(res.data) }, error: null };
         },
         onAuthStateChange(callback) {
             listeners.add(callback);

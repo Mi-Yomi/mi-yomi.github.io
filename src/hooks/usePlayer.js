@@ -55,7 +55,7 @@ export default function usePlayer(user, media, showToast, userApproved, isAnimeC
                         } catch { /* quota */ }
                     }
                     if (changed) setProgressVersion((v) => v + 1);
-                });
+                }).catch(e => console.warn('Progress refresh failed:', e.message));
         };
         hydrate();
         // Re-hydrate when the tab regains focus after a while (PC tab left open

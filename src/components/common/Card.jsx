@@ -38,7 +38,7 @@ const Card = memo(function Card({ item, onSelect, onFav, isFav, type = 'movie', 
         <div
             ref={cardRef}
             className={`card ${visible ? 'card-visible' : ''}`}
-            style={{ '--card-index': index }}
+            style={{ '--card-index': Math.min(index, 5) }}
             onClick={() => onSelect(item, isTV ? 'tv' : 'movie')}
         >
             <div className="card-poster-wrap">

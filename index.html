@@ -5,21 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0a0a0a" />
   <title>HADES Cinema</title>
+  <meta name="description" content="HADES Cinema — каталог фильмов, сериалов, аниме и манги. Собирайте подборки и продолжайте просмотр с того места, где остановились." />
   <!-- manifest link is injected at build time by vite-plugin-pwa -->
   <link rel="icon" type="image/png" href="/favicon.png" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="preconnect" href="https://vidlink.pro" crossorigin />
-  <link rel="preconnect" href="https://player.smashy.stream" crossorigin />
-  <link rel="preconnect" href="https://vidsrc.net" crossorigin />
+  <link rel="preconnect" href="%VITE_HADES_API_URL%" crossorigin />
   <link rel="preconnect" href="https://api.themoviedb.org" crossorigin />
-  <link rel="preconnect" href="https://image.tmdb.org" crossorigin />
-  <link rel="dns-prefetch" href="https://autoembed.co" />
-  <link rel="dns-prefetch" href="https://multiembed.mov" />
-  <link rel="dns-prefetch" href="https://api1644392427.bhcesh.me" />
+  <link rel="preconnect" href="https://image.tmdb.org" />
+  <link rel="preload" href="/fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <script>
+    if (window.TelegramWebviewProxy || /[#?&]tgWebApp(?:Platform|Data|Version)=/.test(location.href)) {
+      const sdk = document.createElement('script');
+      sdk.src = 'https://telegram.org/js/telegram-web-app.js';
+      sdk.async = true;
+      document.head.append(sdk);
+    }
+  </script>
 </head>
 <body>
   <div id="root"></div>

@@ -1,11 +1,11 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api/tmdb.js';
 import { NSFW_KEYWORDS } from '../lib/config.js';
 import { supabase } from '../lib/api/supabase.js';
 import { GENRE_NAMES, MOOD_MAP } from '../lib/utils.js';
 import { getStoredProgress } from '../lib/utils.js';
 
-export default function useContent(user, showToast) {
+export default function useContent(user, showToast, tab) {
     const tg = window.Telegram?.WebApp;
 
     // Media catalog
@@ -20,7 +20,8 @@ export default function useContent(user, showToast) {
     const [animeSeries, setAnimeSeries] = useState([]);
     const [upcoming, setUpcoming] = useState([]);
     const [forYou, setForYou] = useState([]);
-    const [dataLoading, setDataLoading] = useState(true);
+    const [catalogStatus, setCatalogStatus] = useState({});
+    const [retry, setRetry] = useState(0);
 
     // User library
     const [favorites, setFavorites] = useState([]);
@@ -36,45 +37,53 @@ export default function useContent(user, showToast) {
     const [histCount, setHistCount] = useState(0);
     const [revCount, setRevCount] = useState(0);
 
-    const loadData = useCallback(async () => {
-        setDataLoading(true);
-        try {
-            const [t, p, tvp, tvtr] = await Promise.all([
-                api('/trending/all/week'),
-                api('/movie/popular'),
-                api('/tv/popular'),
-                api('/trending/tv/week'),
-            ]);
-            if (t) setTrending(t.results || []);
-            if (p) setPopular(p.results || []);
-            if (tvp) setTvPopular(tvp.results || []);
-            // TV hero uses trending: /tv/popular is dominated by long-running junk
-            // (game shows, soaps) that makes a poor storefront.
-            if (tvtr) setTvTrending(tvtr.results || []);
-            setDataLoading(false);
-
-            const [tr, tvt, tva, animeM, animeS, up] = await Promise.all([
-                api('/movie/top_rated'),
-                api('/tv/top_rated'),
-                api('/tv/on_the_air'),
-                api(`/discover/movie?with_genres=16&with_original_language=ja&sort_by=popularity.desc&without_keywords=${NSFW_KEYWORDS}&vote_count.gte=30`),
-                api(`/discover/tv?with_genres=16&with_original_language=ja&sort_by=popularity.desc&without_keywords=${NSFW_KEYWORDS}&vote_count.gte=30`),
-                api('/movie/upcoming?region=RU'),
-            ]);
-            if (tr) setTopRated(tr.results || []);
-            if (tvt) setTvTop(tvt.results || []);
-            if (tva) setTvOnAir(tva.results || []);
-            if (animeM) setAnimeMovies(animeM.results || []);
-            if (animeS) setAnimeSeries(animeS.results || []);
-            if (up) {
-                const future = (up.results || []).filter(m => m.release_date && new Date(m.release_date) > new Date()).sort((a, b) => new Date(a.release_date) - new Date(b.release_date));
-                setUpcoming(future.slice(0, 15));
-            }
-        } catch (e) {
-            console.error('Failed to load data:', e);
-            setDataLoading(false);
+    // Public lists can load alongside the profile. Only request the visible tab.
+    useEffect(() => {
+        if (!user || !['home', 'tv', 'anime'].includes(tab)) return;
+        let active = true;
+        const status = value => setCatalogStatus(prev => ({ ...prev, [tab]: value }));
+        const load = async (path, setItems) => {
+            const data = await api(path);
+            if (!active) return;
+            if (data?.results?.length) setItems(data.results);
+            return !!data?.results?.length;
+        };
+        const animeQuery = 'with_genres=16&with_original_language=ja&sort_by=popularity.desc&without_keywords=' + NSFW_KEYWORDS + '&vote_count.gte=30';
+        let lists;
+        if (tab === 'home') {
+            lists = [
+                load('/trending/all/week', setTrending),
+                load('/movie/popular', setPopular),
+                load('/movie/top_rated', setTopRated),
+                load('/movie/upcoming?region=RU', items => {
+                    const future = items.filter(m => new Date(m.release_date) > new Date())
+                        .sort((a, b) => new Date(a.release_date) - new Date(b.release_date));
+                    setUpcoming(future.slice(0, 15));
+                }),
+            ];
+        } else if (tab === 'tv') {
+            lists = [
+                load('/trending/tv/week', setTvTrending),
+                load('/tv/popular', setTvPopular),
+                load('/tv/top_rated', setTvTop),
+                load('/tv/on_the_air', setTvOnAir),
+            ];
+        } else {
+            lists = [
+                load('/discover/tv?' + animeQuery, setAnimeSeries),
+                load('/discover/movie?' + animeQuery, setAnimeMovies),
+            ];
         }
-    }, []);
+        Promise.all(lists).then(results => {
+            if (active) status(results.some(Boolean) ? 'ready' : 'error');
+        });
+        return () => { active = false; };
+    }, [user, tab, retry]);
+
+    const retryCatalog = () => {
+        setCatalogStatus(prev => ({ ...prev, [tab]: 'loading' }));
+        setRetry(n => n + 1);
+    };
 
     const [favHasMore, setFavHasMore] = useState(true);
     const [histHasMore, setHistHasMore] = useState(true);
@@ -338,14 +347,15 @@ export default function useContent(user, showToast) {
         animeSeries, setAnimeSeries,
         upcoming, setUpcoming,
         forYou, setForYou,
-        dataLoading, setDataLoading,
+        dataLoading: !catalogStatus[tab] || catalogStatus[tab] === 'loading',
+        catalogError: catalogStatus[tab] === 'error', retryCatalog,
         favorites, setFavorites,
         history, setHistory,
         reviews, setReviews,
         reviewPosters, setReviewPosters,
         watchlist, setWatchlist,
         favCount, histCount, revCount,
-        loadData, loadFavorites, loadHistory, loadReviews, loadWatchlist,
+        loadFavorites, loadHistory, loadReviews, loadWatchlist,
         loadMoreFavorites, loadMoreHistory,
         favHasMore, histHasMore, revHasMore,
         toggleFavorite, toggleWatchlist,

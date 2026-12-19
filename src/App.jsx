@@ -30,19 +30,28 @@ function OverlayFallback() {
 }
 
 export default function App() {
-    const { loading, user, userProfile, isAdmin, userApproved, tab, viewingFriend, contentRef, handleContentScroll, mangaTitle, mangaReaderOpen } = useApp();
+    const {
+        loading, startupError, user, userProfile, isAdmin, userApproved, tab, viewingFriend,
+        contentRef, handleContentScroll, mangaTitle, mangaReaderOpen, searchOpen, detailsOpen,
+        reviewOpen, nameEditOpen, moodOpen, notifOpen, addToCollectionItem, adminOpen, statusPickerItem,
+    } = useApp();
 
-    if (loading && !user) {
-        return <div className="loader"><div className="loader-spin"></div><div className="loader-brand">HADES</div></div>;
+    if (startupError) {
+        return (
+            <main className="auth-container">
+                <p role="alert">Не удалось загрузить аккаунт. Проверьте соединение.</p>
+                <div className="auth-form">
+                    <button className="auth-btn" onClick={() => window.location.reload()}>Повторить</button>
+                </div>
+            </main>
+        );
     }
 
-    if (!user) {
-        return <Auth />;
+    if (loading || (user && userProfile?.id !== user.id)) {
+        return <div className="loader" role="status"><div className="loader-spin"></div><div className="loader-brand">HADES</div></div>;
     }
 
-    if (user && !userProfile) {
-        return <div className="loader"><div className="loader-spin"></div><div className="loader-brand">HADES</div></div>;
-    }
+    if (!user) return <Auth />;
 
     if (userProfile && !isAdmin && !userApproved) {
         return <PendingScreen />;
@@ -62,15 +71,15 @@ export default function App() {
             <BottomNav />
             <GlobalUi />
             <Suspense fallback={<OverlayFallback />}>
-                <SearchOverlay />
-                <DetailsOverlay />
-                <ReviewModal />
-                <NameEditModal />
-                <MoodOverlay />
-                <NotificationsPanel />
-                <CollectionAddMenu />
-                <AdminPanel />
-                <StatusPicker />
+                {searchOpen && <SearchOverlay />}
+                {detailsOpen && <DetailsOverlay />}
+                {reviewOpen && <ReviewModal />}
+                {nameEditOpen && <NameEditModal />}
+                {moodOpen && <MoodOverlay />}
+                {notifOpen && <NotificationsPanel />}
+                {addToCollectionItem && <CollectionAddMenu />}
+                {adminOpen && isAdmin && <AdminPanel />}
+                {statusPickerItem && <StatusPicker />}
                 {mangaTitle && <MangaDetailsOverlay />}
                 {mangaReaderOpen && <MangaReader />}
             </Suspense>

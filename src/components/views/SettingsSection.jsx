@@ -26,7 +26,7 @@ function Switch({ on }) {
 }
 
 export default function SettingsSection() {
-    const { userProfile, user, setNameEditOpen, history, supabase, setHistory, tg, pluralize, toggleAutoSkip, autoSkip, isAdmin, setAdminOpen, loadPendingUsers, handleLogout, loadUserProfile } = useApp();
+    const { userProfile, user, setNameEditOpen, history, supabase, setHistory, tg, pluralize, toggleAutoSkip, autoSkip, isAdmin, setAdminOpen, loadPendingUsers, handleLogout, loadUserProfile, showToast } = useApp();
 
     return (
         <div className="settings-section">
@@ -36,7 +36,7 @@ export default function SettingsSection() {
                     <Row icon={I.edit} tint="var(--blue)" title="Имя" desc={`${userProfile?.username}#${userProfile?.tag}`} onClick={() => setNameEditOpen(true)} />
                     <Row icon={I.camera} tint="var(--purple, #a78bfa)" title="Аватар" desc="Фото профиля" onClick={() => document.querySelector('.profile-avatar-edit input')?.click()} />
                     <Row icon={I.image} tint="var(--gold)" title="Обложка профиля" desc="Баннер на странице профиля" onClick={() => document.querySelector('.profile-cover-edit input')?.click()} />
-                    <Row icon={I.refresh} tint="var(--green)" title="Обновить профиль" desc="Перезагрузить данные из базы" onClick={() => loadUserProfile(user.id, user.email)} />
+                    <Row icon={I.refresh} tint="var(--green)" title="Обновить профиль" desc="Перезагрузить данные из базы" onClick={() => loadUserProfile(user.id, user.email).catch(() => showToast('Не удалось обновить профиль'))} />
                 </div>
             </div>
 

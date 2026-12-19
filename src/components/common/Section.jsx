@@ -8,9 +8,9 @@ export default function Section({ title, icon, items, onSelect, onFav, favorites
         <div className="section">
             <div className="section-head"><h2 className="section-title">{icon} {title}</h2></div>
             <ScrollRow>
-                {isLoading || !items?.length
+                {!items?.length
                     ? <SkeletonCards count={5} />
-                    : items.map(m => <Card key={m.id} item={m} onSelect={onSelect} onFav={onFav} isFav={favorites?.some(f => f.item_id === String(m.id))} type={type} onBookmark={onBookmark} isBookmarked={wl?.some(w => w.item_id === String(m.id))} />)
+                    : items.map((m, index) => <Card key={m.id} index={index} item={m} onSelect={onSelect} onFav={onFav} isFav={favorites?.some(f => f.item_id === String(m.id))} type={type} onBookmark={onBookmark} isBookmarked={wl?.some(w => w.item_id === String(m.id))} />)
                 }
             </ScrollRow>
         </div>

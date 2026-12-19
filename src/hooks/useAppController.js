@@ -23,49 +23,31 @@ import { useState } from 'react';
 export default function useAppController() {
     const auth = useAuth();
     const ui = useUI();
-    const content = useContent(auth.user, ui.showToast);
+    const content = useContent(auth.user, ui.showToast, ui.tab);
     const details = useDetails();
-    const player = usePlayer(auth.user, details.media, ui.showToast, auth.userApproved, details.isAnimeContent, details.animeData, content.addToHistory);
+    const player = usePlayer(auth.userApproved ? auth.user : null, details.media, ui.showToast, auth.userApproved, details.isAnimeContent, details.animeData, content.addToHistory);
     const search = useSearch(ui.showToast);
-    const social = useSocial(auth.user, ui.showToast);
+    const social = useSocial(auth.userApproved ? auth.user : null, ui.showToast);
     const admin = useAdmin(auth.user, auth.isAdmin, ui.showToast);
     const lib = useLibrary(auth.user, ui.showToast);
-    const manga = useManga(ui.showToast, auth.user);
+    const manga = useManga(ui.showToast, auth.userApproved ? auth.userProfile : null);
     const [statusPickerItem, setStatusPickerItem] = useState(null);
 
-    const syncWithDB = useCallback(async (userId, email) => {
-        auth.setLoading(true);
-        try {
-            await auth.loadUserProfile(userId, email);
-            await Promise.race([
-                Promise.all([
-                    content.loadData(),
-                    content.loadFavorites(userId),
-                    content.loadHistory(userId),
-                    social.loadFriends(userId),
-                    lib.loadLibrary(userId),
-                ]),
-                new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 12000)),
-            ]);
-        } catch (e) {
-            console.warn('[HADES] Sync timeout or error:', e.message);
-        }
-        auth.setLoading(false);
-
-        Promise.all([
-            content.loadReviews(userId),
-            content.loadWatchlist(userId),
-            admin.loadCuratedLists(),
-            social.loadNotifications(),
-            social.loadCollections(),
-            social.loadMyReactions(),
-        ]).catch(() => {});
-    }, [auth, content, admin, social]);
-
-    // Trigger sync when user logs in
+    // Only sync private lists once approval has been confirmed.
+    const { loadFavorites, loadHistory, loadReviews, loadWatchlist } = content;
+    const { loadFriends, loadNotifications, loadCollections, loadMyReactions } = social;
+    const { loadLibrary } = lib;
+    const { loadCuratedLists } = admin;
     useEffect(() => {
-        if (auth.user) syncWithDB(auth.user.id, auth.user.email);
-    }, [auth.user]);
+        if (!auth.user || !auth.userApproved) return;
+        const userId = auth.user.id;
+        Promise.all([
+            loadFavorites(userId), loadHistory(userId), loadFriends(userId), loadLibrary(userId),
+            loadReviews(userId), loadWatchlist(userId), loadCuratedLists(), loadNotifications(),
+            loadCollections(), loadMyReactions(),
+        ]).catch(e => console.warn('[HADES] Sync failed:', e.message));
+    }, [auth.user, auth.userApproved, loadFavorites, loadHistory, loadFriends, loadLibrary,
+        loadReviews, loadWatchlist, loadCuratedLists, loadNotifications, loadCollections, loadMyReactions]);
 
     // Deep link on first load (e.g. opened/refreshed on #movie/123 or, while
     // reading manga, #manga/{dir}/{volume}/{number} — restores the reader so a
@@ -135,32 +117,33 @@ export default function useAppController() {
     // Hero carousel auto-cycles. Ticks are skipped while the tab is hidden so a
     // backgrounded PWA doesn't burn battery re-rendering slides nobody sees.
     useEffect(() => {
-        if (content.trending.length <= 1) return;
+        if (ui.tab !== 'home' || content.trending.length <= 1) return;
         const max = Math.min(content.trending.length, 5);
         const timer = setInterval(() => { if (!document.hidden) ui.setHeroIndex(prev => (prev + 1) % max); }, 7000);
         return () => clearInterval(timer);
-    }, [content.trending]);
+    }, [ui.tab, content.trending]);
 
     useEffect(() => {
         const tvHero = content.tvTrending.length ? content.tvTrending : content.tvPopular;
-        if (tvHero.length <= 1) return;
+        if (ui.tab !== 'tv' || tvHero.length <= 1) return;
         const max = Math.min(tvHero.length, 5);
         const timer = setInterval(() => { if (!document.hidden) ui.setTvHeroIndex(prev => (prev + 1) % max); }, 8000);
         return () => clearInterval(timer);
-    }, [content.tvTrending, content.tvPopular]);
+    }, [ui.tab, content.tvTrending, content.tvPopular]);
 
     useEffect(() => {
         const allAnime = [...content.animeSeries, ...content.animeMovies];
-        if (allAnime.length <= 1) return;
+        if (ui.tab !== 'anime' || allAnime.length <= 1) return;
         const max = Math.min(allAnime.length, 5);
         const timer = setInterval(() => { if (!document.hidden) ui.setAnimeHeroIndex(prev => (prev + 1) % max); }, 9000);
         return () => clearInterval(timer);
-    }, [content.animeSeries, content.animeMovies]);
+    }, [ui.tab, content.animeSeries, content.animeMovies]);
 
     const animeRef = useRef(null);
     useEffect(() => {
-        import('animejs/lib/anime.es.js').then(m => { animeRef.current = m.default; });
-    }, []);
+        if (!auth.userApproved) return;
+        import('animejs/lib/anime.es.js').then(m => { animeRef.current = m.default; }).catch(() => {});
+    }, [auth.userApproved]);
 
     useEffect(() => {
         if (!details.detailsOpen || !animeRef.current) return;
@@ -215,7 +198,7 @@ export default function useAppController() {
 
     // Sync pending history on app load
     useEffect(() => {
-        if (!auth.user) return;
+        if (!auth.user || !auth.userApproved) return;
         try {
             const pending = JSON.parse(localStorage.getItem('hades_pending_sync') || '[]');
             if (pending.length > 0) {
@@ -228,7 +211,7 @@ export default function useAppController() {
                 localStorage.removeItem('hades_pending_sync');
             }
         } catch (e) { console.warn('Failed to process pending sync:', e.message); }
-    }, [auth.user]);
+    }, [auth.user, auth.userApproved]);
 
     // Review wrapper — bridges ReviewModal (no-args) with content.addReview /
     // content.updateReview (edit mode when details.reviewEditing is set).
@@ -314,7 +297,6 @@ export default function useAppController() {
         ...manga,
         statusPickerItem, setStatusPickerItem,
         addReview,
-        syncWithDB,
         openRandomMovie,
         profileCompletion,
         fetchMoodResults,

@@ -71,16 +71,6 @@ export default defineConfig(({ mode }) => {
                         },
                     },
                     {
-                        // Google Fonts stylesheets + woff2
-                        urlPattern: /^https:\/\/fonts\.(googleapis|gstatic)\.com\/.*/i,
-                        handler: 'StaleWhileRevalidate',
-                        options: {
-                            cacheName: 'fonts',
-                            expiration: { maxEntries: 30, maxAgeSeconds: 60 * 60 * 24 * 365 },
-                            cacheableResponse: { statuses: [0, 200] },
-                        },
-                    },
-                    {
                         // Telegram WebApp shim loaded in <head>
                         urlPattern: /^https:\/\/telegram\.org\/js\/telegram-web-app\.js/i,
                         handler: 'StaleWhileRevalidate',

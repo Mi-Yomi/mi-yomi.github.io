@@ -29,7 +29,7 @@ const setMangaHash = (h) => {
  * API client; per-chapter read progress (%), total reading time, the status library
  * (Читаю/Хочу/Прочитано/Любимое/Брошено) and last-read position live in localStorage.
  */
-export default function useManga(showToast, user) {
+export default function useManga(showToast, profile) {
     const tg = window.Telegram?.WebApp;
     const syncedRef = useRef('');
 
@@ -351,82 +351,94 @@ export default function useManga(showToast, user) {
     // the server copy with its empty localStorage.
     const lastHydrateRef = useRef(0);
     const pushedStateRef = useRef('');
-    const [mangaHydrated, setMangaHydrated] = useState(false);
+    const userId = profile?.id;
+    const initialState = profile?.manga_state;
+    const initialReading = profile?.manga_reading;
+    const [hydratedId, setHydratedId] = useState(null);
 
     useEffect(() => {
-        if (!user?.id) return undefined;
+        if (!userId) {
+            setHydratedId(null);
+            return;
+        }
         let cancelled = false;
-        const hydrate = () => {
-            lastHydrateRef.current = Date.now();
-            supabase.from('profiles').select('manga_state').eq('id', user.id).single().then(({ data }) => {
-                if (cancelled) return;
-                const remote = data?.manga_state;
-                if (remote) {
-                    setMangaRead((local) => {
-                        const next = { ...local };
-                        for (const dir in (remote.read || {})) {
-                            next[dir] = { ...(next[dir] || {}) };
-                            for (const ch in remote.read[dir]) next[dir][ch] = Math.max(next[dir][ch] || 0, remote.read[dir][ch] || 0);
-                        }
-                        writeJSON(READ_KEY, next);
-                        return next;
-                    });
-                    setMangaProgress((local) => {
-                        const next = { ...local };
-                        for (const dir in (remote.progress || {})) {
-                            const r = remote.progress[dir];
-                            if (r && (!next[dir] || (r.ts || 0) > (next[dir].ts || 0))) next[dir] = r;
-                        }
-                        writeJSON(PROGRESS_KEY, next);
-                        return next;
-                    });
-                    setMangaLibrary((local) => {
-                        const next = { ...local };
-                        for (const dir in (remote.library || {})) {
-                            const r = remote.library[dir];
-                            if (r && (!next[dir] || (r.ts || 0) > (next[dir].ts || 0))) next[dir] = r;
-                        }
-                        writeJSON(LIBRARY_KEY, next);
-                        return next;
-                    });
-                    setMangaSeconds((local) => {
-                        const next = Math.max(local, remote.seconds || 0);
-                        writeJSON(SECONDS_KEY, next);
-                        return next;
-                    });
-                }
-                setMangaHydrated(true);
+        syncedRef.current = JSON.stringify(initialReading || []);
+        const merge = (remote) => {
+            // Do not write unchanged progress back on every page load.
+            pushedStateRef.current = JSON.stringify({
+                read: remote?.read || {}, progress: remote?.progress || {},
+                library: remote?.library || {}, seconds: remote?.seconds || 0,
             });
+            if (remote) {
+                setMangaRead((local) => {
+                    const next = { ...local };
+                    for (const dir in (remote.read || {})) {
+                        next[dir] = { ...(next[dir] || {}) };
+                        for (const ch in remote.read[dir]) next[dir][ch] = Math.max(next[dir][ch] || 0, remote.read[dir][ch] || 0);
+                    }
+                    writeJSON(READ_KEY, next);
+                    return next;
+                });
+                setMangaProgress((local) => {
+                    const next = { ...local };
+                    for (const dir in (remote.progress || {})) {
+                        const r = remote.progress[dir];
+                        if (r && (!next[dir] || (r.ts || 0) > (next[dir].ts || 0))) next[dir] = r;
+                    }
+                    writeJSON(PROGRESS_KEY, next);
+                    return next;
+                });
+                setMangaLibrary((local) => {
+                    const next = { ...local };
+                    for (const dir in (remote.library || {})) {
+                        const r = remote.library[dir];
+                        if (r && (!next[dir] || (r.ts || 0) > (next[dir].ts || 0))) next[dir] = r;
+                    }
+                    writeJSON(LIBRARY_KEY, next);
+                    return next;
+                });
+                setMangaSeconds((local) => {
+                    const next = Math.max(local, remote.seconds || 0);
+                    writeJSON(SECONDS_KEY, next);
+                    return next;
+                });
+            }
+            setHydratedId(userId);
         };
-        hydrate();
-        // Re-merge when the tab comes back into focus after a while — covers a
-        // PC tab left open while the user read on the phone (merge is idempotent).
-        const onVis = () => {
-            if (document.visibilityState === 'visible' && Date.now() - lastHydrateRef.current > 300000) hydrate();
+        // The verified profile already includes manga_state on first load.
+        merge(initialState);
+        lastHydrateRef.current = Date.now();
+        const onVis = async () => {
+            if (document.visibilityState !== 'visible' || Date.now() - lastHydrateRef.current <= 300000) return;
+            lastHydrateRef.current = Date.now();
+            try {
+                const { data } = await supabase.from('profiles').select('manga_state').eq('id', userId).single();
+                if (!cancelled && data) merge(data.manga_state);
+            } catch (e) { console.warn('Manga refresh failed:', e.message); }
         };
         document.addEventListener('visibilitychange', onVis);
         return () => { cancelled = true; document.removeEventListener('visibilitychange', onVis); };
-    }, [user]);
+    }, [userId, initialState, initialReading]);
 
     useEffect(() => {
-        if (!user?.id || !mangaHydrated) return undefined;
+        if (!userId || hydratedId !== userId) return undefined;
         const json = JSON.stringify({ read: mangaRead, progress: mangaProgress, library: mangaLibrary, seconds: mangaSeconds });
         if (json === pushedStateRef.current) return undefined;
         const t = setTimeout(async () => {
             try {
                 await supabase.from('profiles')
                     .update({ manga_state: { v: 1, ts: Date.now(), read: mangaRead, progress: mangaProgress, library: mangaLibrary, seconds: mangaSeconds } })
-                    .eq('id', user.id);
+                    .eq('id', userId);
                 pushedStateRef.current = json;
             } catch (e) { console.warn('Manga state sync failed:', e.message); }
         }, 2000);
         return () => clearTimeout(t);
-    }, [mangaRead, mangaProgress, mangaLibrary, mangaSeconds, mangaHydrated, user]);
+    }, [mangaRead, mangaProgress, mangaLibrary, mangaSeconds, hydratedId, userId]);
 
     // Sync the manga library (with last-read chapter) to the user's profile so
     // friends can see what they're reading. Debounced; no-op without a real session.
     useEffect(() => {
-        if (!user) return undefined;
+        if (!userId || hydratedId !== userId) return undefined;
         const reading = Object.values(mangaLibrary)
             .map((e) => ({ dir: e.dir, title: e.title, cover: e.cover, status: e.status, type: e.type, rating: e.rating, chapter: mangaProgress[e.dir]?.chapter ?? null, ts: e.ts }))
             .sort((a, b) => (b.ts || 0) - (a.ts || 0))
@@ -434,11 +446,11 @@ export default function useManga(showToast, user) {
         const json = JSON.stringify(reading);
         if (json === syncedRef.current) return undefined;
         const t = setTimeout(async () => {
-            try { await supabase.from('profiles').update({ manga_reading: reading }).eq('id', user.id); syncedRef.current = json; }
+            try { await supabase.from('profiles').update({ manga_reading: reading }).eq('id', userId); syncedRef.current = json; }
             catch (e) { console.warn('Manga sync failed:', e.message); }
         }, 1500);
         return () => clearTimeout(t);
-    }, [mangaLibrary, mangaProgress, user]);
+    }, [mangaLibrary, mangaProgress, hydratedId, userId]);
 
     const mangaLibraryByStatus = useMemo(() => {
         const map = {};

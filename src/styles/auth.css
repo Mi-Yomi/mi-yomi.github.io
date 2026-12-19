@@ -26,7 +26,7 @@
 .auth-btn:active { transform: scale(0.98); }
 .auth-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 .auth-switch { margin-top: 24px; font-size: 13px; color: var(--text-muted); text-align: center; }
-.auth-switch a { color: var(--accent); cursor: pointer; font-weight: 700; }
+.auth-switch button { color: #ff626a; background: none; border: 0; cursor: pointer; font: inherit; font-weight: 700; padding: 6px; }
 
 /* Auth Divider */
 .auth-divider {

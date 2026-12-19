@@ -23,7 +23,7 @@ export const api = async (path, ttl) => {
     if (isFresh) return cached.data;
 
     if (cached) {
-        revalidate(path);
+        fetchAndCache(path);
         return cached.data;
     }
 
@@ -34,9 +34,11 @@ async function fetchAndCache(path) {
     if (inflight.has(path)) return inflight.get(path);
 
     const promise = (async () => {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 10000);
         try {
             const sep = path.includes('?') ? '&' : '?';
-            const res = await fetch(`${BASE}${path}${sep}api_key=${TMDB_KEY}&language=ru-RU`);
+            const res = await fetch(`${BASE}${path}${sep}api_key=${TMDB_KEY}&language=ru-RU`, { signal: controller.signal });
             if (!res.ok) throw new Error(`TMDB ${res.status}`);
             const data = await res.json();
             apiCache.set(path, { data, ts: Date.now() });
@@ -45,28 +47,13 @@ async function fetchAndCache(path) {
             console.error('TMDB API error:', err.message, path);
             return apiCache.get(path)?.data || null;
         } finally {
+            clearTimeout(timeout);
             inflight.delete(path);
         }
     })();
 
     inflight.set(path, promise);
     return promise;
-}
-
-function revalidate(path) {
-    if (inflight.has(path)) return;
-    const promise = (async () => {
-        try {
-            const sep = path.includes('?') ? '&' : '?';
-            const res = await fetch(`${BASE}${path}${sep}api_key=${TMDB_KEY}&language=ru-RU`);
-            if (!res.ok) return;
-            const data = await res.json();
-            apiCache.set(path, { data, ts: Date.now() });
-        } catch {} finally {
-            inflight.delete(path);
-        }
-    })();
-    inflight.set(path, promise);
 }
 
 /**

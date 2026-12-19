@@ -33,6 +33,7 @@
 }
 
 /* Hero Carousel */
+.catalog-error { display: flex; flex-direction: column; gap: 16px; justify-content: center; align-items: center; }
 .hero-carousel { position: relative; height: 58vh; max-height: 520px; margin-bottom: 28px; overflow: hidden; }
 .hero-slide { 
     position: absolute; inset: 0; opacity: 0; 

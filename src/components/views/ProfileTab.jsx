@@ -70,7 +70,7 @@ export default function ProfileTab() {
 
         <div className="profile-tabs">
             {TABS.map(t => (
-                <button key={t.id} className={`library-tab ${profileTab === t.id ? 'active' : ''}`} onClick={() => { setProfileTab(t.id); tg?.HapticFeedback?.impactOccurred?.('light'); }}>
+                <button key={t.id} aria-label={t.id === 'settings' ? 'Настройки' : undefined} className={`library-tab ${profileTab === t.id ? 'active' : ''}`} onClick={() => { setProfileTab(t.id); tg?.HapticFeedback?.impactOccurred?.('light'); }}>
                     <span className="tab-icon">{t.icon}</span>
                     {t.label && <span className="tab-label">{t.label}</span>}
                     {t.count > 0 && <span className="watchlist-badge">{t.count}</span>}

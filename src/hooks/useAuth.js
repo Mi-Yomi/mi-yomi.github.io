@@ -31,6 +31,7 @@ export default function useAuth() {
     const [user, setUser] = useState(DEV_BYPASS ? DEV_USER : null);
     const [userProfile, setUserProfile] = useState(DEV_BYPASS ? DEV_PROFILE : null);
     const [loading, setLoading] = useState(!DEV_BYPASS);
+    const [startupError, setStartupError] = useState(false);
     const [nameEditOpen, setNameEditOpen] = useState(false);
     const [newUsername, setNewUsername] = useState('');
     const [refreshingStatus, setRefreshingStatus] = useState(false);
@@ -54,18 +55,23 @@ export default function useAuth() {
     // --- Auth session ---
     useEffect(() => {
         if (DEV_BYPASS) return; // local dev: mock user already set, skip Supabase
-        // Timeout: if session check takes too long, stop loading spinner
-        const timeout = setTimeout(() => setLoading(false), 8000);
-        supabase.auth.getSession().then(({ data: { session } }) => {
-            clearTimeout(timeout);
-            if (session?.user) setUser(session.user);
-            else setLoading(false);
-        }).catch(() => { clearTimeout(timeout); setLoading(false); });
-        const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-            if (session?.user) setUser(session.user);
-            else { setUser(null); setUserProfile(null); setLoading(false); }
+        let active = true;
+        supabase.auth.getSession().then(({ data: { session }, error }) => {
+            if (!active) return;
+            if (error) setStartupError(true);
+            else setUser(session?.user ?? null);
+            setLoading(false);
+        }).catch(() => {
+            if (active) { setStartupError(true); setLoading(false); }
         });
-        return () => { subscription.unsubscribe(); clearTimeout(timeout); };
+        const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+            active = false;
+            setStartupError(false);
+            setUser(session?.user ?? null);
+            setUserProfile(null);
+            setLoading(false);
+        });
+        return () => { active = false; subscription.unsubscribe(); };
     }, []);
 
     /** Check if this email belongs to admin (env var) */
@@ -81,82 +87,33 @@ export default function useAuth() {
         emailIsAdmin ? { ...profile, is_admin: true, status: 'approved' } : profile;
 
     const loadUserProfile = useCallback(async (userId, userEmail) => {
-        if (DEV_BYPASS) { setUserProfile(DEV_PROFILE); setNewUsername(DEV_PROFILE.username); return; }
+        if (DEV_BYPASS) return;
+        const read = () => supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
         const emailIsAdmin = _isAdminEmail(userEmail);
-
-        // Step 1: Try to load existing profile (.maybeSingle avoids error on 0 rows)
-        const { data: existing, error: selectErr } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', userId)
-            .maybeSingle();
-
-        if (existing) {
-            const profile = _withAdminView(existing, emailIsAdmin);
-            setUserProfile(profile);
-            setNewUsername(profile.username || '');
-            return;
-        }
-
-        // Log RLS / network issues (code PGRST116 = 0 rows, not an error)
-        if (selectErr) {
-            console.warn('[HADES] Profile SELECT failed:', selectErr.code, selectErr.message);
-        }
-
-        // Step 2: Profile doesn't exist → create new one
-        const username = userEmail ? userEmail.split('@')[0] : 'User';
-        const tag = Math.floor(1000 + Math.random() * 9000).toString();
-
-        const { data: created, error: insertErr } = await supabase
-            .from('profiles')
-            .insert({
-                id: userId,
-                email: userEmail,
-                username,
-                tag,
+        const { data: existing, error } = await read();
+        if (error) throw new Error(error.message);
+        let profile = existing;
+        // Only an explicit empty row set means the profile is missing.
+        if (profile === null) {
+            const { data: created, error: insertError } = await supabase.from('profiles').insert({
+                id: userId, email: userEmail,
+                username: userEmail?.split('@')[0] || 'User',
+                tag: Math.floor(1000 + Math.random() * 9000).toString(),
                 status: (emailIsAdmin || !WHITELIST_ENABLED) ? 'approved' : 'pending',
                 is_admin: emailIsAdmin,
-            })
-            .select()
-            .single();
-
-        if (created) {
-            setUserProfile(created);
-            setNewUsername(created.username || '');
-            return;
+            }).select().single();
+            // Another client may have created it in the meantime.
+            profile = insertError ? (await read()).data : created;
         }
-
-        // Step 3: Insert failed — profile likely exists but RLS blocked the read
-        if (insertErr) {
-            console.warn('[HADES] Profile INSERT failed (RLS or duplicate):', insertErr.message);
-            // Retry read — RLS might allow now or was a transient issue
-            const { data: retry } = await supabase
-                .from('profiles')
-                .select('*')
-                .eq('id', userId)
-                .maybeSingle();
-
-            if (retry) {
-                const profile = _withAdminView(retry, emailIsAdmin);
-                setUserProfile(profile);
-                setNewUsername(profile.username || '');
-                return;
-            }
-        }
-
-        // Step 4: All DB operations failed — create minimal local profile
-        // so the app doesn't render with null profile (prevents blank username/avatar)
-        console.error('[HADES] All profile load attempts failed. Using local fallback.');
-        const fallback = {
-            id: userId,
-            email: userEmail,
-            username: userEmail ? userEmail.split('@')[0] : 'User',
-            status: emailIsAdmin ? 'approved' : 'pending',
-            is_admin: emailIsAdmin,
-        };
-        setUserProfile(fallback);
-        setNewUsername(fallback.username);
+        if (profile?.id !== userId) throw new Error('Не удалось получить профиль');
+        setUserProfile(_withAdminView(profile, emailIsAdmin));
+        setNewUsername(profile.username || '');
     }, []);
+
+    useEffect(() => {
+        if (!user || DEV_BYPASS) return;
+        loadUserProfile(user.id, user.email).catch(() => setStartupError(true));
+    }, [user, loadUserProfile]);
 
     const updateUsername = useCallback(async () => {
         if (!user || !newUsername.trim()) return;
@@ -257,7 +214,7 @@ export default function useAuth() {
         tg,
         user, setUser,
         userProfile, setUserProfile,
-        loading, setLoading,
+        loading, setLoading, startupError,
         isAdmin, userApproved,
         nameEditOpen, setNameEditOpen,
         newUsername, setNewUsername,
