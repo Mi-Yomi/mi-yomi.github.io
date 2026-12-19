@@ -56,10 +56,22 @@
     border-radius: 24px; font-size: 14px; font-weight: 700;
 }
 .profile-telegram .auth-telegram svg { width: 18px; height: 18px; }
-.profile-telegram .auth-telegram[data-linked] {
-    color: var(--green); background: color-mix(in srgb, var(--green) 11%, transparent);
-    opacity: 1; cursor: default;
+.profile-telegram .telegram-account {
+    border: 1px solid var(--border); background: var(--surface); border-radius: 18px;
 }
+.telegram-account { gap: 10px; padding: 10px 12px; }
+.telegram-account .set-row-ic { flex-shrink: 0; }
+.telegram-connected { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: #58d895; }
+.telegram-connected svg { width: 14px; height: 14px; flex-shrink: 0; }
+.telegram-name { display: block; font-size: 15px; font-weight: 700; margin-top: 4px; overflow-wrap: anywhere; }
+.telegram-only { display: block; font-size: 12px; color: var(--text-secondary); margin-top: 4px; }
+.telegram-account button {
+    background: transparent; border: none; color: #69c8ff; padding: 0; cursor: pointer;
+    font: inherit; font-size: 14px; font-weight: 600; min-height: 36px;
+}
+.telegram-account button:disabled { opacity: .65; cursor: default; }
+.telegram-account .telegram-unlink { color: #ff777d; padding: 0 4px; min-height: 44px; }
+.telegram-account button:hover:not(:disabled) { text-decoration: underline; }
 
 .profile-stats {
     display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px;

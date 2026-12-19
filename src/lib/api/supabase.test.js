@@ -90,10 +90,15 @@ describe('Telegram sign-in', () => {
     supabase.auth.onAuthStateChange(listener);
     fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ nonce: 'challenge', client_id: '123' }) })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ linked: true }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ linked: false }) })
       .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ error: 'expired' }) });
     const { data } = await supabase.auth.startTelegram('link');
     expect(fetch.mock.calls[0][1].headers.Authorization).toBe('Bearer original');
     expect((await supabase.auth.finishTelegram('link', data.nonce, 'proof')).data.linked).toBe(true);
+    expect((await supabase.auth.unlinkTelegram('link1')).data.linked).toBe(false);
+    expect(fetch.mock.calls[2][0]).toMatch(/\/auth\/telegram\/unlink$/);
+    expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({ link_id: 'link1' });
+    expect(fetch.mock.calls[2][1].headers.Authorization).toBe('Bearer original');
     expect((await supabase.auth.finishTelegram('login', data.nonce, 'proof')).error.status).toBe(401);
     expect(localStorage.getItem('hades_local_api_token')).toBe('original');
     expect(listener).not.toHaveBeenCalled();

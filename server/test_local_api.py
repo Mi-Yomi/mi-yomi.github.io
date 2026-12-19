@@ -438,7 +438,7 @@ class TelegramTests(unittest.TestCase):
 
     def test_link_then_login_keeps_identity_and_consumes_challenge(self):
         proof = self.proof('link', self.token)
-        self.assertEqual(self.post(proof, self.token), (200, {'linked': True}))
+        self.assertTrue(self.post(proof, self.token)[1]['linked'])
         self.assertTrue(self.start('link', self.token)['linked'])
         self.assertEqual(self.post(proof, self.token)[0], 401)
         login = self.proof()
@@ -449,6 +449,68 @@ class TelegramTests(unittest.TestCase):
         self.assertNotIn('9000000000000000123', str(body))
         self.assertEqual(self.post(login)[0], 401)
         self.assertEqual(self.post(self.proof('link', self.other), self.other)[0], 409)
+
+    def test_only_owner_can_see_and_remove_link_without_losing_profile(self):
+        proof = self.proof('link', self.token, preferred_username='member_tg', name='Alice')
+        status, info = self.post({**proof, 'label': '@spoof'}, self.token)
+        self.assertEqual(status, 200)
+        self.assertEqual(info['label'], '@member_tg')
+        self.assertTrue(info['can_unlink'])
+        self.assertNotIn('9000000000000000123', str(info))
+        self.assertEqual(self.start('link', self.token), info)
+        self.assertNotIn('label', self.start('link', self.other))
+        self.assertNotIn('label', self.start('login'))
+        self.assertNotIn('member_tg', str(self.post({'include_profile': True}, self.token, 'session')))
+        request = {'link_id': info['link_id'], 'user_id': self.owner['id']}
+        self.assertEqual(self.post(request, path='telegram/unlink')[0], 401)
+        self.assertEqual(self.post(request, self.other, 'telegram/unlink')[0], 409)
+        self.assertEqual(self.post({}, self.token, 'telegram/unlink')[0], 400)
+        self.assertEqual(self.post(request, self.token, 'telegram/unlink'), (200, {'linked': False}))
+        self.assertEqual(self.post(self.proof())[0], 404)
+        self.assertEqual(self.post({}, self.token, 'session')[1]['session']['user'], self.owner)
+        second = self.proof('link', self.token, sub='new-subject', name='Another member')
+        self.assertEqual(self.post(second, self.token)[1]['label'], 'Another member')
+        self.assertEqual(self.post(request, self.token, 'telegram/unlink')[0], 409)
+        self.assertEqual(self.start('link', self.token)['label'], 'Another member')
+
+    def test_only_login_method_is_protected(self):
+        status, registered = self.post(self.proof('signup', name='Viewer'))
+        self.assertEqual(status, 200)
+        token = registered['session']['access_token']
+        info = self.start('link', token)
+        self.assertEqual(info['label'], 'Viewer')
+        self.assertFalse(info['can_unlink'])
+        self.assertEqual(self.post(info, token, 'telegram/unlink')[0], 403)
+        self.assertEqual(self.post(self.proof())[1]['user'], registered['user'])
+
+    def test_migrate_old_link_and_confirm_same_telegram_only(self):
+        with api.db() as c:
+            c.execute('drop table telegram_links')
+            c.execute('create table telegram_links(subject text primary key not null, user_id text unique not null references users(id) on delete cascade)')
+            c.execute('insert into telegram_links values(?,?)', ('9000000000000000123', self.owner['id']))
+        api.init_db()
+        old = self.start('link', self.token)
+        api.init_db()
+        self.assertTrue(old['linked'])
+        self.assertFalse(old['label'])
+        self.assertEqual(self.start('link', self.token)['link_id'], old['link_id'])
+        wrong = self.proof('link', self.token, sub='other', preferred_username='intruder')
+        self.assertEqual(self.post(wrong, self.token)[0], 409)
+        self.assertFalse(self.start('link', self.token)['label'])
+        same = self.proof('link', self.token, preferred_username='correct')
+        self.assertEqual(self.post(same, self.token)[1]['label'], '@correct')
+        self.assertEqual(self.post(self.proof(preferred_username='renamed'))[0], 200)
+        self.assertEqual(self.start('link', self.token)['label'], '@renamed')
+        self.assertEqual(self.post(self.proof())[0], 200)
+        self.assertEqual(self.start('link', self.token)['label'], '@renamed')
+
+    def test_late_metadata_confirmation_cannot_restore_a_removed_link(self):
+        self.post(self.proof('link', self.token), self.token)
+        info = self.start('link', self.token)
+        proof = self.proof('link', self.token, preferred_username='late')
+        self.assertEqual(self.post(info, self.token, 'telegram/unlink')[0], 200)
+        self.assertEqual(self.post(proof, self.token)[0], 409)
+        self.assertNotIn('linked', self.start('link', self.token))
 
     def test_link_requires_same_active_session_and_intent(self):
         self.assertEqual(self.post({'action': 'link'}, path='telegram/start')[0], 401)

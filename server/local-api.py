@@ -117,6 +117,12 @@ def init_db():
         );
         create index if not exists rows_table_idx on rows(table_name);
         ''')
+        columns = {r['name'] for r in c.execute('pragma table_info(telegram_links)')}
+        if 'label' not in columns:
+            c.execute("alter table telegram_links add column label text not null default ''")
+        if 'link_id' not in columns:
+            c.execute('alter table telegram_links add column link_id text')
+        c.execute('update telegram_links set link_id=lower(hex(randomblob(16))) where link_id is null')
 
 
 def now_iso():
@@ -285,6 +291,42 @@ def telegram_key(token):
     return telegram_keys(int(time.monotonic()) // 300)[header['kid']]
 
 
+def telegram_label(claims):
+    username = claims.get('preferred_username')
+    if isinstance(username, str) and re.fullmatch(r'[a-zA-Z0-9_]{1,32}', username):
+        return '@' + username
+    name = claims.get('name')
+    if isinstance(name, str) and name.strip():
+        return ' '.join(name.split())[:64]
+    telegram_id = str(claims.get('id', ''))
+    return 'ID ' + telegram_id if re.fullmatch(r'[0-9]{1,20}', telegram_id) else ''
+
+
+def telegram_link_info(c, owner):
+    row = c.execute('select label,link_id from telegram_links where user_id=?', (owner['id'],)).fetchone()
+    if not row:
+        return {}
+    return {'linked': True, 'label': row['label'], 'link_id': row['link_id'],
+            'can_unlink': owner['password_hash'] != 'oauth_telegram'}
+
+
+def unlink_telegram(c, headers, body):
+    c.execute('begin immediate')
+    owner = get_auth_user(c, headers)
+    if not owner:
+        return 401, {'error': 'Войдите в HADES заново.'}
+    if owner['password_hash'] == 'oauth_telegram':
+        return 403, {'error': 'Telegram — единственный способ входа в этот профиль.'}
+    link_id = body.get('link_id') if isinstance(body, dict) else None
+    if not isinstance(link_id, str) or not link_id:
+        return 400, {'error': 'Обновите профиль и повторите попытку.'}
+    removed = c.execute('delete from telegram_links where user_id=? and link_id=?', (owner['id'], link_id))
+    if not removed.rowcount:
+        return 409, {'error': 'Привязка изменилась. Обновите профиль.'}
+    c.commit()
+    return 200, {'linked': False}
+
+
 def telegram_auth(c, headers, body, start):
     if not re.fullmatch(r'[1-9][0-9]{0,14}', TELEGRAM_CLIENT_ID):
         return 503, {'error': 'Вход через Telegram не настроен.'}
@@ -293,12 +335,15 @@ def telegram_auth(c, headers, body, start):
         return 400, {'error': 'Некорректный запрос Telegram.'}
 
     owner = None
+    info = {}
     if action == 'link':
         owner = get_auth_user(c, headers)
         if not owner:
             return 401, {'error': 'Войдите в HADES заново для привязки Telegram.'}
-        if start and c.execute('select 1 from telegram_links where user_id=?', (owner['id'],)).fetchone():
-            return 200, {'linked': True}
+        if start:
+            info = telegram_link_info(c, owner)
+            if info.get('label'):
+                return 200, info
 
     binding = hashlib.sha256(headers['Authorization'].encode()).digest() if owner else None
     now = time.monotonic()
@@ -312,11 +357,11 @@ def telegram_auth(c, headers, body, start):
                     break
                 del _telegram_challenges[first]
             nonce = secrets.token_urlsafe(32)
-            _telegram_challenges[nonce] = (now + 300, action, binding)
-            return 200, {'nonce': nonce, 'client_id': TELEGRAM_CLIENT_ID}
+            _telegram_challenges[nonce] = (now + 300, action, binding, info.get('link_id'))
+            return 200, {**info, 'nonce': nonce, 'client_id': TELEGRAM_CLIENT_ID}
         nonce = body.get('nonce')
         challenge = _telegram_challenges.pop(nonce, None) if isinstance(nonce, str) else None
-    if not challenge or challenge[0] <= now or challenge[1:] != (action, binding):
+    if not challenge or challenge[0] <= now or challenge[1:3] != (action, binding):
         return denied
 
     token = body.get('idToken')
@@ -334,6 +379,7 @@ def telegram_auth(c, headers, body, start):
     if claims['nonce'] != nonce or not isinstance(subject, str) or not 1 <= len(subject) <= 255:
         return denied
 
+    label = telegram_label(claims)
     # Verify first. Serialize concurrent registrations and recheck a link after network I/O.
     c.execute('begin immediate')
     row = c.execute('select u.* from users u join telegram_links t on u.id=t.user_id '
@@ -341,11 +387,22 @@ def telegram_auth(c, headers, body, start):
     if action == 'link':
         if not get_auth_user(c, headers):
             return denied
-        if row or c.execute('select 1 from telegram_links where user_id=?', (owner['id'],)).fetchone():
-            return 409, {'error': 'Этот Telegram или профиль HADES уже привязан.'}
-        c.execute('insert into telegram_links(subject,user_id) values(?,?)', (subject, owner['id']))
+        if challenge[3]:
+            # A profile refresh cannot change, recreate or transfer a binding.
+            if not label:
+                return 400, {'error': 'Telegram не передал имя. Повторите подтверждение.'}
+            updated = c.execute('update telegram_links set label=? where user_id=? and subject=? and link_id=?',
+                                (label, owner['id'], subject, challenge[3]))
+            if not updated.rowcount:
+                return 409, {'error': 'Подтвердите именно тот аккаунт Telegram, который привязан к профилю.'}
+        else:
+            if row or telegram_link_info(c, owner):
+                return 409, {'error': 'Этот Telegram или профиль HADES уже привязан.'}
+            c.execute('insert into telegram_links(subject,user_id,label,link_id) values(?,?,?,?)',
+                      (subject, owner['id'], label, secrets.token_hex(16)))
+        info = telegram_link_info(c, owner)
         c.commit()
-        return 200, {'linked': True}
+        return 200, info
     if action == 'signup':
         if row:
             return 409, {'error': 'Telegram уже подключён. Выберите «Войти».'}
@@ -355,7 +412,8 @@ def telegram_auth(c, headers, body, start):
         alias = f'tg-{uid}@telegram.invalid'
         c.execute('insert into users(id,email,password_hash,created_at) values(?,?,?,?)',
                   (uid, alias, 'oauth_telegram', created))
-        c.execute('insert into telegram_links(subject,user_id) values(?,?)', (subject, uid))
+        c.execute('insert into telegram_links(subject,user_id,label,link_id) values(?,?,?,?)',
+                  (subject, uid, label, secrets.token_hex(16)))
         name = claims.get('name')
         upsert_row(c, 'profiles', {
             'id': uid, 'username': (name.strip()[:64] if isinstance(name, str) else '') or 'Зритель',
@@ -365,6 +423,8 @@ def telegram_auth(c, headers, body, start):
         row = c.execute('select * from users where id=?', (uid,)).fetchone()
     if not row:
         return 404, {'error': 'Telegram пока не привязан. Войдите как обычно и откройте «Профиль → Настройки → Привязать Telegram». Для нового аккаунта выберите «Создать».'}
+    if action == 'login' and label:
+        c.execute('update telegram_links set label=? where subject=? and label<>?', (label, subject, label))
     session = session_response(c, row, make_session(c, row['id']), body)
     c.commit()
     return 200, session
@@ -931,7 +991,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         try:
-            telegram = path in ('/api/auth/telegram/start', '/api/auth/telegram')
+            telegram = path in ('/api/auth/telegram/start', '/api/auth/telegram', '/api/auth/telegram/unlink')
             if telegram and int(self.headers.get('Content-Length') or 0) > 20000:
                 self._send(413, {'error': 'Запрос слишком большой.'})
                 return
@@ -941,6 +1001,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
             body = self._read_json()
             with db() as c:
+                if path == '/api/auth/telegram/unlink':
+                    self._send(*unlink_telegram(c, self.headers, body))
+                    return
                 if telegram:
                     self._send(*telegram_auth(c, self.headers, body, path.endswith('/start')))
                     return

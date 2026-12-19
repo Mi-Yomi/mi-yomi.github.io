@@ -153,6 +153,9 @@ export const supabase = {
         startTelegram(action) {
             return request('/auth/telegram/start', { action });
         },
+        unlinkTelegram(linkId) {
+            return request('/auth/telegram/unlink', { link_id: linkId });
+        },
         async finishTelegram(action, nonce, idToken) {
             const res = await request('/auth/telegram', { action, nonce, idToken, include_profile: true });
             if (res.error || action === 'link') return res;
