@@ -17,7 +17,7 @@ const ProfileHeader = memo(function ProfileHeader() {
                         <label className="profile-avatar-edit">📷 <input type="file" accept="image/*" hidden onChange={e => handleProfileImage(e, 'avatar')} /></label>
                     </div>
                     <div className="profile-info">
-                        <div className="profile-name" onClick={() => setNameEditOpen(true)}>{userProfile?.username} {I.edit}</div>
+                        <h1><button className="profile-name" aria-label={`Сменить имя ${userProfile?.username || ""}`} onClick={() => setNameEditOpen(true)}>{userProfile?.username} {I.edit}</button></h1>
                         <div className="profile-tag">#{userProfile?.tag}</div>
                     </div>
                 </div>

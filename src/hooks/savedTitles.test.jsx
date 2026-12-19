@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import useContent from './useContent.js';
+import useLibrary from './useLibrary.js';
 import useSocial from './useSocial.js';
 
 const user = { id: 'user' };
@@ -34,4 +35,41 @@ it('reports failed writes without locally creating a collection or bookmark', as
     expect(result.current.collections).toEqual([]);
     expect(result.current.watchlist).toEqual([]);
     expect(toast).toHaveBeenCalledTimes(2);
+});
+
+it('changes and removes a movie status without changing a series with the same id', async () => {
+    const fetch = vi.fn(async () => Response.json({ data: [] }));
+    vi.stubGlobal('fetch', fetch);
+    const { result } = renderHook(() => useLibrary(user, vi.fn()));
+    const save = (type, status) => act(async () => { await result.current.setItemStatus(item, type, status); });
+    await save('movie', 'planned');
+    await save('tv', 'watching');
+    await save('movie', 'completed');
+    expect(result.current.getItemStatus(7, 'movie')).toBe('completed');
+    expect(result.current.library).toHaveLength(2);
+    expect(JSON.parse(fetch.mock.calls[0][1].body).onConflict).toBe('user_id,item_id,media_type');
+    fetch.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    await save('movie', 'completed');
+    expect(result.current.getItemStatus(7, 'movie')).toBe('completed');
+    await save('movie', 'completed');
+    expect(result.current.getItemStatus(7, 'movie')).toBeNull();
+    expect(result.current.getItemStatus('7', 'tv')).toBe('watching');
+    const request = JSON.parse(fetch.mock.calls.at(-1)[1].body);
+    expect(request.action).toBe('delete');
+    expect(request.filters).toContainEqual({ op: 'eq', key: 'media_type', value: 'movie' });
+});
+
+it('requests the last day of activity only for friends and skips hidden titles', async () => {
+    const fetch = vi.fn(async () => Response.json({ data: [
+        { item_id: 1, profiles: { hidden_items: ['1'] } }, { item_id: 2 },
+    ] }));
+    vi.stubGlobal('fetch', fetch);
+    const { result } = renderHook(() => useSocial(user, vi.fn()));
+    act(() => result.current.setFriends([{ id: 'friend' }]));
+    await act(async () => { await result.current.loadFriendsActivity(); });
+    expect(result.current.friendsActivity).toEqual([{ item_id: 2 }]);
+    expect(JSON.parse(fetch.mock.calls[0][1].body).filters).toEqual([
+        { op: 'in', key: 'user_id', value: ['friend'] },
+        { op: 'gte', key: 'watched_at', value: expect.any(String) },
+    ]);
 });

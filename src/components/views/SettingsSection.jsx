@@ -4,13 +4,20 @@ import { I } from '../../lib/icons.jsx';
 
 // One settings row: tinted icon chip + title/desc + right slot (chevron, switch,
 // custom node). Rows live inside a .set-card group separated by hairlines.
-function Row({ icon, tint = 'var(--text-secondary)', title, desc, onClick, right, danger }) {
+function Row({ icon, tint = 'var(--text-secondary)', title, desc, onClick, right, danger, checked }) {
     return (
         <div
             className={`set-row ${onClick ? 'tap' : ''} ${danger ? 'danger' : ''}`}
             style={{ '--tint': tint }}
             onClick={onClick}
-            role={onClick ? 'button' : undefined}
+            role={checked !== undefined ? 'switch' : onClick ? 'button' : undefined} aria-checked={checked}
+            tabIndex={onClick ? 0 : undefined}
+            onKeyDown={e => {
+                if (onClick && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    onClick();
+                }
+            }}
         >
             <span className="set-row-ic">{icon}</span>
             <div className="set-row-text">
@@ -23,11 +30,11 @@ function Row({ icon, tint = 'var(--text-secondary)', title, desc, onClick, right
 }
 
 function Switch({ on }) {
-    return <span className={`set-switch ${on ? 'on' : ''}`} aria-checked={on} role="switch"><span className="set-switch-knob" /></span>;
+    return <span className={`set-switch ${on ? 'on' : ''}`} aria-hidden="true"><span className="set-switch-knob" /></span>;
 }
 
 export default function SettingsSection() {
-    const { userProfile, user, setNameEditOpen, history, supabase, setHistory, tg, pluralize, toggleAutoSkip, autoSkip, isAdmin, setAdminOpen, loadPendingUsers, handleLogout, loadUserProfile, showToast } = useApp();
+    const { userProfile, user, setNameEditOpen, history, clearHistory, pluralize, toggleAutoSkip, autoSkip, isAdmin, setAdminOpen, loadPendingUsers, handleLogout, loadUserProfile, showToast } = useApp();
 
     return (
         <div className="settings-section">
@@ -48,7 +55,7 @@ export default function SettingsSection() {
                     <Row
                         icon={I.skipForward} tint="var(--accent)"
                         title="Авто-пропуск заставок" desc="Пропускать intro и outro автоматически"
-                        onClick={toggleAutoSkip} right={<Switch on={autoSkip} />}
+                        onClick={toggleAutoSkip} checked={autoSkip} right={<Switch on={autoSkip} />}
                     />
                 </div>
             </div>
@@ -64,7 +71,7 @@ export default function SettingsSection() {
                     <Row
                         icon={I.trash} tint="var(--accent)"
                         title="Очистить историю" desc={`${history.length} ${pluralize(history.length, 'запись', 'записи', 'записей')}`}
-                        onClick={() => { if (confirm('Очистить историю просмотров?')) { supabase.from('history').delete().eq('user_id', user.id); setHistory([]); tg?.HapticFeedback?.notificationOccurred?.('success'); } }}
+                        onClick={clearHistory}
                     />
                 </div>
             </div>

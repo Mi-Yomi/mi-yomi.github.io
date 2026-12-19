@@ -86,44 +86,57 @@ export default function useContent(user, showToast, tab) {
         setRetry(n => n + 1);
     };
 
-    const [favHasMore, setFavHasMore] = useState(true);
-    const [histHasMore, setHistHasMore] = useState(true);
-    const [revHasMore, setRevHasMore] = useState(true);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const loadMore = async table => {
+        if (!user || loadingMore) return;
+        const [items, setItems, setCount] = {
+            favorites: [favorites, setFavorites, setFavCount],
+            history: [history, setHistory, setHistCount],
+            reviews: [reviews, setReviews, setRevCount],
+        }[table];
+        setLoadingMore(true);
+        try {
+            const { data, error, count } = await supabase.from(table).select('*', { count: 'exact' })
+                .eq('user_id', user.id).order(table === 'history' ? 'watched_at' : 'created_at', { ascending: false })
+                .range(items.length, items.length + 29);
+            if (error) return showToast('Не удалось загрузить записи. Попробуйте ещё раз.');
+            if (typeof count === 'number') setCount(count);
+            setItems(prev => {
+                const ids = new Set(prev.map(item => item.id));
+                return [...prev, ...data.filter(item => !ids.has(item.id))];
+            });
+        } finally { setLoadingMore(false); }
+    };
 
     const loadFavorites = useCallback(async (userId) => {
         const { data, error, count } = await supabase.from('favorites').select('*', { count: 'exact' }).eq('user_id', userId).order('created_at', { ascending: false }).limit(30);
         if (error) console.error('Favorites load error:', error.message);
-        if (data) { setFavorites(data); setFavHasMore(data.length >= 30); }
+        if (data) setFavorites(data);
         if (typeof count === 'number') setFavCount(count);
     }, []);
 
-    const loadMoreFavorites = useCallback(async (userId) => {
-        if (!favHasMore) return;
-        const { data } = await supabase.from('favorites').select('*').eq('user_id', userId).order('created_at', { ascending: false }).range(favorites.length, favorites.length + 29);
-        if (data && data.length > 0) { setFavorites(prev => [...prev, ...data]); setFavHasMore(data.length >= 30); }
-        else setFavHasMore(false);
-    }, [favorites.length, favHasMore]);
+    const clearHistory = async () => {
+        if (!user || !confirm('Очистить историю просмотров?')) return;
+        const { error } = await supabase.from('history').delete().eq('user_id', user.id);
+        if (error) return showToast('Не удалось очистить историю');
+        setHistory([]);
+        setHistCount(0);
+        setForYou([]);
+        showToast('История очищена');
+    };
 
     const loadHistory = useCallback(async (userId) => {
         let result = await supabase.from('history').select('*', { count: 'exact' }).eq('user_id', userId).order('watched_at', { ascending: false }).limit(30);
         if (result.error) result = await supabase.from('history').select('*', { count: 'exact' }).eq('user_id', userId).limit(30);
         if (result.error) console.error('History load error:', result.error.message);
-        if (result.data) { setHistory(result.data); setHistHasMore(result.data.length >= 30); }
+        if (result.data) setHistory(result.data);
         if (typeof result.count === 'number') setHistCount(result.count);
     }, []);
-
-    const loadMoreHistory = useCallback(async (userId) => {
-        if (!histHasMore) return;
-        let result = await supabase.from('history').select('*').eq('user_id', userId).order('watched_at', { ascending: false }).range(history.length, history.length + 29);
-        if (result.error) result = await supabase.from('history').select('*').eq('user_id', userId).range(history.length, history.length + 29);
-        if (result.data && result.data.length > 0) { setHistory(prev => [...prev, ...result.data]); setHistHasMore(result.data.length >= 30); }
-        else setHistHasMore(false);
-    }, [history.length, histHasMore]);
 
     const loadReviews = useCallback(async (userId) => {
         const { data, error, count } = await supabase.from('reviews').select('*', { count: 'exact' }).eq('user_id', userId).order('created_at', { ascending: false }).limit(30);
         if (error) console.error('Reviews load error:', error.message);
-        if (data) { setReviews(data); setRevHasMore(data.length >= 30); }
+        if (data) setReviews(data);
         if (typeof count === 'number') setRevCount(count);
     }, []);
 
@@ -200,7 +213,7 @@ export default function useContent(user, showToast, tab) {
             last_source: playerSource || null,
             progress: (() => { const p = getStoredProgress(item.id); return p && p.duration > 0 ? Math.min(95, Math.round((p.time / p.duration) * 100)) : 5; })(),
         };
-        setHistory(prev => [localItem, ...prev.filter(h => h.item_id !== itemId)].slice(0, 50));
+        setHistory(prev => [localItem, ...prev.filter(h => h.item_id !== itemId)]);
     }, [user]);
 
     const addReview = useCallback(async (media, reviewText, reviewRating, userProfile, movieComments, setMovieComments) => {
@@ -356,14 +369,13 @@ export default function useContent(user, showToast, tab) {
         dataLoading: !catalogStatus[tab] || catalogStatus[tab] === 'loading',
         catalogError: catalogStatus[tab] === 'error', retryCatalog,
         favorites, setFavorites,
-        history, setHistory,
+        history, clearHistory,
         reviews, setReviews,
         reviewPosters, setReviewPosters,
         watchlist, setWatchlist,
         favCount, histCount, revCount,
         loadFavorites, loadHistory, loadReviews, loadWatchlist,
-        loadMoreFavorites, loadMoreHistory,
-        favHasMore, histHasMore, revHasMore,
+        loadMore, loadingMore,
         toggleFavorite, toggleWatchlist,
         addToHistory, addReview, updateReview, deleteReview,
         loadForYou, fetchMoodResults,

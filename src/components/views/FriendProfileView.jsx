@@ -54,7 +54,7 @@ export default function FriendProfileView() {
         </div>
 
         <div style={{ padding: '0 16px', marginBottom: 16 }}>
-            <button className="play-main-btn secondary" onClick={() => { setViewingFriend(null); setFriendLoadError(null); }}>{I.back} Назад к друзьям</button>
+            <button className="play-main-btn secondary" onClick={() => { setViewingFriend(null); setFriendLoadError(null); setProfileTab('friends'); }}>{I.back} Назад к друзьям</button>
         </div>
 
         {friendLoadError && (

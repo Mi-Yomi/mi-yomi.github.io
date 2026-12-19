@@ -106,7 +106,10 @@ export default function useDetails() {
         setMovieComments([]);
         setSeasonsData([]);
         setVideos([]);
+        setReviewOpen(false);
         setReviewEditing(null);
+        setReviewText('');
+        setReviewRating(7);
     }, []);
 
     // What the in-app back button / ESC / edge-swipe call: step back in history

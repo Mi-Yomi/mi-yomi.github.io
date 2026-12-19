@@ -36,7 +36,7 @@ export default function useSocial(user, showToast) {
 
     const loadFriendsActivity = useCallback(async (_userId) => {
         const friendIds = friends.map(f => f.id);
-        if (friendIds.length === 0) return;
+        if (friendIds.length === 0) { setFriendsActivity([]); return; }
         const { data } = await supabase.from('history')
             .select('*, profiles:user_id(username, avatar_url, hidden_items)')
             .in('user_id', friendIds)
@@ -285,7 +285,7 @@ export default function useSocial(user, showToast) {
     }, [user, loadFriends]);
 
     useEffect(() => {
-        if (user && friends.length > 0) loadFriendsActivity(user.id);
+        if (user) loadFriendsActivity(user.id);
     }, [user, friends, loadFriendsActivity]);
 
     return {

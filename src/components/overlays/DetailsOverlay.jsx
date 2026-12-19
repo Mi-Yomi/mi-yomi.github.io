@@ -1,3 +1,4 @@
+import { STATUS_MAP } from '../../lib/libraryStatuses.js';
 import { savedTitle } from '../../lib/utils.js';
 import { useEffect, useRef, useState } from 'react';
 import Card from '../common/Card.jsx';
@@ -131,7 +132,7 @@ function TrailerSection({ videos }) {
             <div className="details-section-label">{I.play} Трейлер</div>
             <div className="trailer-frame">
                 {playing ? (
-                    <iframe
+                    <iframe key={v.key}
                         src={`https://www.youtube-nocookie.com/embed/${v.key}?autoplay=1&rel=0`}
                         title={v.name || 'Трейлер'}
                         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
@@ -188,6 +189,7 @@ export default function DetailsOverlay() {
 
   // Always start a freshly-opened title at the top (the overlay scrolls internally,
   // so without this it would keep the previous title's scroll position).
+  const status = media && STATUS_MAP[getItemStatus(media.id, media.media_type)];
   const overlayRef = useRef(null);
   useEffect(() => {
     if (detailsOpen && overlayRef.current) overlayRef.current.scrollTop = 0;
@@ -196,7 +198,7 @@ export default function DetailsOverlay() {
   return (
     // inert: the closed overlay is only translated off-screen, so without it the
     // hidden screen stays reachable for Tab focus and screen readers.
-    <div ref={overlayRef} className={`overlay ${detailsOpen ? 'open' : ''}`} inert={detailsOpen ? undefined : ''}>
+    <div ref={overlayRef} role="region" aria-label="О произведении" className={`overlay ${detailsOpen ? 'open' : ''}`} inert={detailsOpen ? undefined : ''}>
         {media && (
             <>
                 <div className="details-backdrop" style={{ backgroundImage: `url(${BACKDROP}${media.backdrop_path})` }}>
@@ -305,8 +307,8 @@ export default function DetailsOverlay() {
                     <div className="dov-actions">
                     <div className="details-action-row">
                         <button className="play-main-btn secondary" onClick={() => setReviewOpen(true)}>{I.edit} Отзыв {movieComments.length > 0 && `(${movieComments.length})`}</button>
-                        <button className="play-main-btn secondary" onClick={() => setStatusPickerItem({ id: media.id, title: media.title || media.name, name: media.name, poster_path: media.poster_path, media_type: media.media_type, vote_average: media.vote_average, backdrop_path: media.backdrop_path, release_date: media.release_date || media.first_air_date })}>
-                            {(() => { const st = getItemStatus(media.id); return st ? <><span className="tab-icon">{I[{watching:'play',planned:'bookmark',completed:'checkCircle',on_hold:'pause',dropped:'ban'}[st]]}</span> {{ watching: 'Смотрю', planned: 'Буду', completed: 'Просм.', on_hold: 'Отложено', dropped: 'Брошено' }[st]}</> : <>{I.clipboard} Статус</>; })()}
+                        <button className="play-main-btn secondary" aria-haspopup="dialog" onClick={() => setStatusPickerItem(media)}>
+                            {I[status?.icon || 'clipboard']} {status?.label || 'Статус'}
                         </button>
                     </div>
                     <div className="details-action-row">
@@ -320,7 +322,7 @@ export default function DetailsOverlay() {
                     <div className="details-action-row">
                         <button
                             className={`play-main-btn secondary font-sm ${isHidden?.(String(media.id)) ? 'watchlist-active' : ''}`}
-                            onClick={async () => { const h = await toggleHidden(String(media.id)); showToast(h ? 'Скрыто от друзей' : 'Снова видно друзьям'); }}
+                            onClick={async () => { const h = await toggleHidden(String(media.id)); showToast(h === null ? 'Не удалось изменить видимость' : h ? 'Скрыто от друзей' : 'Снова видно друзьям'); }}
                         >
                             {isHidden?.(String(media.id)) ? I.eye : I.ban} {isHidden?.(String(media.id)) ? 'Показать друзьям' : 'Скрыть от друзей'}
                         </button>

@@ -45,6 +45,7 @@
     box-shadow: 0 4px 14px var(--accent-glow);
 }
 .profile-info { text-align: center; }
+button.profile-name { background: none; border: 0; color: inherit; font-family: inherit; margin: auto; }
 .profile-name { font-size: 26px; font-weight: 900; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; }
 .profile-name svg { width: 16px; height: 16px; opacity: 0.3; }
 .profile-name-edit { font-size: 16px; opacity: 0.4; }
@@ -118,7 +119,7 @@
 .library-empty { text-align: center; padding: 60px 24px; color: var(--text-muted); }
 .library-empty-icon { font-size: 64px; margin-bottom: 20px; opacity: 0.2; }
 .library-empty-text { font-size: 16px; font-weight: 700; color: var(--text-secondary); }
-.library-empty-hint { font-size: 13px; color: var(--text-muted); margin-top: 8px; opacity: 0.6; }
+.library-empty-hint { font-size: 13px; color: var(--text-muted); margin-top: 8px; }
 
 /* Library sub-filter (status pills inside Library tab) */
 .library-sub-filter {
@@ -193,7 +194,7 @@
 .set-row-chev svg { width: 16px; height: 16px; transform: rotate(180deg); }
 .set-row-ok { color: var(--green); flex-shrink: 0; display: inline-flex; }
 .set-row-ok svg { width: 18px; height: 18px; }
-.set-row.danger .set-row-title { color: var(--accent); }
+.set-row.danger .set-row-title { color: #ff6973; }
 .set-switch {
     width: 46px; height: 28px; border-radius: 14px; flex-shrink: 0; position: relative;
     background: var(--surface-2); border: 1px solid var(--border);
@@ -321,7 +322,7 @@
 .profile-completion { margin: 0 16px 20px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
 .profile-completion-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .profile-completion-title { font-size: 14px; font-weight: 700; }
-.profile-completion-pct { font-size: 14px; font-weight: 800; color: var(--accent); }
+.profile-completion-pct { font-size: 14px; font-weight: 800; color: #ff6973; }
 .profile-completion-bar { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
 .profile-completion-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--gold)); border-radius: 4px; transition: width 0.5s; }
 .profile-completion-hint { font-size: 12px; color: var(--text-muted); margin-top: 8px; }

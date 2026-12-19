@@ -13,7 +13,7 @@ export default function ProfileTab() {
   const [editor, setEditor] = useState(null);
   const [libFilter, setLibFilter] = useState('all');
   const {
-    favorites, history, reviews, collections, friendRequests,
+    favorites, history, reviews, collections, friendRequests, favCount, histCount, revCount, loadMore, loadingMore,
     profileTab, setProfileTab, tg, profileCompletion, userProfile, deferredImages,
     librarySort, setLibrarySort, sortItems, openDetails,
     toggleFavorite, reviewPosters, IMG,
@@ -103,10 +103,11 @@ export default function ProfileTab() {
                     {libraryItems.length > 0 ? (
                         <div className="library-grid">
                             {sortItems(libraryItems, librarySort).map(item => (
-                                <div key={item.item_id} style={{ position: 'relative' }}>
+                                <div key={item.media_type + ":" + item.item_id} style={{ position: 'relative' }}>
                                     <Card item={{ ...item, id: item.item_id }} onSelect={openDetails} type={item.media_type} />
                                     <button
-                                        className="library-status-badge"
+                                        className="library-status-badge" aria-haspopup="dialog"
+                                        aria-label={`Изменить статус «${item.title}» • ${item._status.label}`}
                                         style={{ background: item._status.color }}
                                         onClick={(e) => { e.stopPropagation(); setStatusPickerItem({ ...item, id: item.item_id }); }}
                                     >
@@ -235,6 +236,13 @@ export default function ProfileTab() {
                 </div>
             )}
 
+            {((profileTab === 'favorites' && favorites.length < favCount) ||
+              (profileTab === 'history' && history.length < histCount) ||
+              (profileTab === 'reviews' && reviews.length < revCount)) && (
+                <button className="library-sort-btn profile-more" disabled={loadingMore} onClick={() => loadMore(profileTab)}>
+                    {loadingMore ? 'Загрузка…' : 'Показать ещё'}
+                </button>
+            )}
             {profileTab === 'settings' && <SettingsSection />}
         </div>
         {editor && <CollectionModal list={editor.list} onClose={() => setEditor(null)}

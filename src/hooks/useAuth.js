@@ -132,10 +132,14 @@ export default function useAuth(tab) {
     }, [user, userProfile?.id, loadUserProfile]);
 
     const updateUsername = useCallback(async () => {
-        if (!user || !newUsername.trim()) return;
-        await supabase.from('profiles').update({ username: newUsername }).eq('id', user.id).select('id');
-        setUserProfile(prev => ({ ...prev, username: newUsername }));
+        const username = newUsername.trim();
+        if (!user || !username) return false;
+        const { error } = await supabase.from('profiles').update({ username }).eq('id', user.id).select('id');
+        if (error) return false;
+        setUserProfile(prev => ({ ...prev, username }));
+        setNewUsername(username);
         setNameEditOpen(false);
+        return true;
     }, [user, newUsername]);
 
     /**
@@ -149,9 +153,9 @@ export default function useAuth(tab) {
         const cur = Array.isArray(userProfile?.hidden_items) ? userProfile.hidden_items : [];
         const willHide = !cur.includes(key);
         const next = willHide ? [...cur, key] : cur.filter(k => k !== key);
+        const { error } = await supabase.from('profiles').update({ hidden_items: next }).eq('id', user.id).select('id');
+        if (error) return null;
         setUserProfile(prev => ({ ...prev, hidden_items: next }));
-        try { await supabase.from('profiles').update({ hidden_items: next }).eq('id', user.id).select('id'); }
-        catch (e) { console.warn('hidden_items update failed:', e.message); }
         return willHide;
     }, [user, userProfile]);
 

@@ -1,3 +1,4 @@
+import { Alert } from 'react-native';
 import { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
 import { api } from '../lib/tmdb';
 import { supabase } from '../lib/supabase';
@@ -24,7 +25,8 @@ export function DataProvider({ children }) {
     const [history, setHistory] = useState([]);
     const [watchlist, setWatchlist] = useState([]);
     const [reviews, setReviews] = useState([]);
-    const [library, setLibrary] = useState([]);
+    const [rows, setLibrary] = useState([]);
+    const library = useMemo(() => rows.filter(row => row.user_id === user?.id), [rows, user?.id]);
     const [curatedLists, setCuratedLists] = useState([]);
     const [dataLoading, setDataLoading] = useState(true);
 
@@ -149,21 +151,34 @@ export function DataProvider({ children }) {
         setHistory(prev => [localItem, ...prev.filter(h => h.item_id !== itemId)].slice(0, 50));
     }, [user]);
 
-    const setItemStatus = useCallback(async (item, type, status) => {
-        if (!user) return;
-        const itemId = String(item.id);
-        const existing = library.find(l => l.item_id === itemId);
-        if (existing && existing.status === status) {
-            await supabase.from('user_library').delete().eq('user_id', user.id).eq('item_id', itemId);
-            setLibrary(prev => prev.filter(l => l.item_id !== itemId));
-            return;
-        }
-        const row = { user_id: user.id, item_id: itemId, media_type: type || 'movie', status, title: item.title || item.name, poster_path: item.poster_path, vote_average: item.vote_average || 0, updated_at: new Date().toISOString() };
-        await supabase.from('user_library').upsert(row, { onConflict: 'user_id,item_id' });
-        setLibrary(prev => [row, ...prev.filter(l => l.item_id !== itemId)]);
-    }, [user, library]);
+    const getItemStatus = useCallback((itemId, type = 'movie') =>
+        library.find(l => String(l.item_id) === String(itemId) && l.media_type === type)?.status || null,
+    [library]);
 
-    const getItemStatus = useCallback((itemId) => library.find(l => l.item_id === String(itemId))?.status || null, [library]);
+    const setItemStatus = useCallback(async (item, type = 'movie', status) => {
+        if (!user) return false;
+        const itemId = String(item.id);
+        const remove = getItemStatus(itemId, type) === status;
+        const row = {
+            user_id: user.id, item_id: itemId, media_type: type, status,
+            title: item.title || item.name, poster_path: item.poster_path,
+            vote_average: item.vote_average || 0, updated_at: new Date().toISOString(),
+        };
+        const query = supabase.from('user_library');
+        const { error } = remove
+            ? await query.delete().eq('user_id', user.id).eq('item_id', itemId).eq('media_type', type)
+            : await query.upsert(row, { onConflict: 'user_id,item_id,media_type' });
+        if (error) {
+            Alert.alert('Не удалось изменить статус', 'Попробуйте ещё раз.');
+            return false;
+        }
+        setLibrary(prev => {
+            const rest = prev.filter(l => l.user_id !== user.id || String(l.item_id) !== itemId || l.media_type !== type);
+            return remove ? rest : [row, ...rest];
+        });
+        return true;
+    }, [user, getItemStatus]);
+
 
     const sortItems = useCallback((items, sort) => {
         const arr = [...(items || [])];

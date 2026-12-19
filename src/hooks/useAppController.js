@@ -91,7 +91,7 @@ export default function useAppController() {
             const inDetails = !!(st && st.hadesDetails);
             if (!inDetails) {
                 if (details.detailsOpen) details.closeDetails();
-            } else if (!details.detailsOpen || String(details.media?.id) !== String(st.did)) {
+            } else if (!details.detailsOpen || String(details.media?.id) !== String(st.did) || details.media?.media_type !== st.dtype) {
                 details.openDetails({ id: st.did }, st.dtype, { skipPush: true });
             }
         };

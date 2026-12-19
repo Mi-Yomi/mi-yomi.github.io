@@ -96,6 +96,8 @@ class QueryBuilder {
     delete() { this.action = 'delete'; return this; }
     upsert(values, opts = {}) { this.action = 'upsert'; this.values = values; this.onConflictValue = opts?.onConflict || null; return this; }
     eq(key, value) { this.filters.push({ op: 'eq', key, value }); return this; }
+    in(key, value) { this.filters.push({ op: 'in', key, value }); return this; }
+    gte(key, value) { this.filters.push({ op: 'gte', key, value }); return this; }
     ilike(key, value) { this.filters.push({ op: 'ilike', key, value }); return this; }
     order(key, opts = {}) { this.orderBy = { key, ascending: opts.ascending !== false }; return this; }
     limit(n) { this.limitValue = n; return this; }

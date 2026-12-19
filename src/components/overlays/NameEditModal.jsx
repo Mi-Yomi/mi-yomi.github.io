@@ -1,25 +1,30 @@
+import { useState } from 'react';
+import ProfileDialog from './ProfileDialog.jsx';
 import { useApp } from '../../context/AppContext.jsx';
 
 export default function NameEditModal() {
   const {
-    nameEditOpen,
     setNameEditOpen,
     newUsername,
     setNewUsername,
-    updateUsername,
+    updateUsername, userProfile,
   } = useApp();
 
+  const [error, setError] = useState(false);
+  const close = () => {
+      setNewUsername(userProfile?.username || '');
+      setNameEditOpen(false);
+  };
+
   return (
-    <>
-      {nameEditOpen && (
-          <div className="modal-overlay" onClick={() => setNameEditOpen(false)}>
-              <div className="modal-box" onClick={e => e.stopPropagation()}>
-                  <div className="modal-title">Сменить имя</div>
-                  <input className="auth-input" value={newUsername} onChange={e => setNewUsername(e.target.value)} placeholder="Новое имя" style={{ marginBottom: 20 }} />
-                  <div className="modal-actions"><button className="modal-btn secondary" onClick={() => setNameEditOpen(false)}>Отмена</button><button className="modal-btn primary" onClick={updateUsername}>Сохранить</button></div>
-              </div>
+      <ProfileDialog title="Сменить имя" onClose={close}>
+          <input className="auth-input" value={newUsername} onChange={e => setNewUsername(e.target.value)} aria-label="Новое имя" placeholder="Новое имя" style={{ marginBottom: 20 }} />
+          {error && <p role="alert">Не удалось сохранить имя. Попробуйте ещё раз.</p>}
+          <div className="modal-actions">
+              <button className="modal-btn secondary" onClick={close}>Отмена</button>
+              <button className="modal-btn primary" disabled={!newUsername.trim()}
+                  onClick={async () => { if (!await updateUsername()) setError(true); }}>Сохранить</button>
           </div>
-      )}
-    </>
+      </ProfileDialog>
   );
 }

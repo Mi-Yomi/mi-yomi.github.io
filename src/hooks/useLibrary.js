@@ -1,15 +1,12 @@
 import { useCallback, useMemo, useState } from 'react';
 import { supabase } from '../lib/api/supabase.js';
 import { LIBRARY_STATUSES } from '../lib/libraryStatuses.js';
+import { savedTitle } from '../lib/utils.js';
 
-/**
- * Unified library hook.
- * Manages user's media library with statuses: watching, planned, completed, on_hold, dropped.
- * Uses the `user_library` table in Supabase.
- */
 export default function useLibrary(user, showToast) {
     const tg = window.Telegram?.WebApp;
-    const [library, setLibrary] = useState([]);
+    const [rows, setLibrary] = useState([]);
+    const library = useMemo(() => rows.filter(row => row.user_id === user?.id), [rows, user?.id]);
     const [libraryLoading, setLibraryLoading] = useState(false);
 
     const loadLibrary = useCallback(async (userId) => {
@@ -32,27 +29,18 @@ export default function useLibrary(user, showToast) {
         setLibraryLoading(false);
     }, []);
 
-    const getItemStatus = useCallback((itemId) => {
-        return library.find(l => l.item_id === String(itemId))?.status || null;
+    const getItemStatus = useCallback((id, type) => {
+        return savedTitle(library, { id }, type)?.status || null;
     }, [library]);
 
-    const setItemStatus = useCallback(async (item, type, status) => {
-        if (!user) return;
+    const setItemStatus = useCallback(async (item, type = 'movie', status) => {
+        if (!user) return false;
         const itemId = String(item.id);
-        const existing = library.find(l => l.item_id === itemId);
-
-        if (existing && existing.status === status) {
-            await supabase.from('user_library').delete().eq('user_id', user.id).eq('item_id', itemId);
-            setLibrary(prev => prev.filter(l => l.item_id !== itemId));
-            showToast('Убрано из библиотеки');
-            tg?.HapticFeedback?.impactOccurred?.('light');
-            return;
-        }
-
+        const remove = getItemStatus(itemId, type) === status;
         const row = {
             user_id: user.id,
             item_id: itemId,
-            media_type: type || item.media_type || 'movie',
+            media_type: type,
             status,
             title: item.title || item.name,
             poster_path: item.poster_path || null,
@@ -62,32 +50,20 @@ export default function useLibrary(user, showToast) {
             updated_at: new Date().toISOString(),
         };
 
-        const { error } = await supabase
-            .from('user_library')
-            .upsert(row, { onConflict: 'user_id,item_id' });
-
-        if (error) {
-            console.error('Library upsert error:', error.message);
-            showToast('Ошибка сохранения');
-            return;
-        }
+        const query = supabase.from('user_library');
+        const { error } = remove
+            ? await query.delete().eq('user_id', user.id).eq('item_id', itemId).eq('media_type', type)
+            : await query.upsert(row, { onConflict: 'user_id,item_id,media_type' });
+        if (error) return false;
 
         setLibrary(prev => {
-            const filtered = prev.filter(l => l.item_id !== itemId);
-            return [row, ...filtered];
+            const rest = prev.filter(l => l.user_id !== user.id || String(l.item_id) !== itemId || l.media_type !== type);
+            return remove ? rest : [row, ...rest];
         });
-
-        const statusInfo = LIBRARY_STATUSES.find(s => s.id === status);
-        showToast(`${statusInfo?.icon || '📋'} ${statusInfo?.label || status}`);
+        showToast(remove ? 'Статус снят' : LIBRARY_STATUSES.find(s => s.id === status)?.label);
         tg?.HapticFeedback?.notificationOccurred?.('success');
-    }, [user, library, showToast, tg]);
-
-    const removeFromLibrary = useCallback(async (itemId) => {
-        if (!user) return;
-        await supabase.from('user_library').delete().eq('user_id', user.id).eq('item_id', String(itemId));
-        setLibrary(prev => prev.filter(l => l.item_id !== String(itemId)));
-        showToast('Убрано из библиотеки');
-    }, [user, showToast]);
+        return true;
+    }, [user, getItemStatus, showToast, tg]);
 
     const libraryByStatus = useMemo(() => {
         const map = {};
@@ -112,7 +88,7 @@ export default function useLibrary(user, showToast) {
     return {
         library, setLibrary, libraryLoading,
         loadLibrary,
-        getItemStatus, setItemStatus, removeFromLibrary,
+        getItemStatus, setItemStatus,
         libraryByStatus, libraryCounts,
     };
 }

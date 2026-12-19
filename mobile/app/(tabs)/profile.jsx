@@ -100,7 +100,7 @@ export default function ProfileScreen() {
                     return items.length > 0 ? (
                         <View key={s.id} style={styles.grid}>
                             {sortItems(items, librarySort).map(item => (
-                                <View key={item.item_id} style={styles.cardWrap}>
+                                <View key={item.media_type + ':' + item.item_id} style={styles.cardWrap}>
                                     <MediaCard item={{ ...item, id: item.item_id }} width={120} />
                                     <Pressable onPress={() => setStatusPickerItem({ ...item, id: item.item_id })} style={[styles.statusBtn, { borderColor: s.color }]}>
                                         <Text style={[styles.statusBtnText, { color: s.color }]}>{s.icon}</Text>
@@ -223,7 +223,7 @@ export default function ProfileScreen() {
                     <View style={styles.statusModal} onStartShouldSetResponder={() => true}>
                         <Text style={styles.modalTitle}>Статус</Text>
                         {LIBRARY_STATUSES.map(s => (
-                            <Pressable key={s.id} onPress={() => { setItemStatus(statusPickerItem, statusPickerItem.media_type, s.id); setStatusPickerItem(null); }} style={[styles.statusOption, { borderColor: s.color }]}>
+                            <Pressable key={s.id} onPress={async () => { if (await setItemStatus(statusPickerItem, statusPickerItem.media_type, s.id)) setStatusPickerItem(null); }} style={[styles.statusOption, { borderColor: s.color }]}>
                                 <Text style={[styles.statusOptionText, { color: s.color }]}>{s.icon} {s.label}</Text>
                             </Pressable>
                         ))}

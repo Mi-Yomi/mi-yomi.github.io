@@ -74,7 +74,7 @@ export default function MangaDetailsOverlay() {
                     return (
                         <button
                             className={`manga-status-btn manga-hide-btn ${hidden ? 'active' : ''}`}
-                            onClick={async () => { const h = await toggleHidden(`m:${dir}`); showToast?.(h ? 'Скрыто от друзей' : 'Снова видно друзьям'); }}
+                            onClick={async () => { const h = await toggleHidden(`m:${dir}`); showToast?.(h === null ? 'Не удалось изменить видимость' : h ? 'Скрыто от друзей' : 'Снова видно друзьям'); }}
                         >
                             <span className="manga-status-ic">{hidden ? I.eye : I.ban}</span>
                             {hidden ? 'Показать друзьям' : 'Скрыть от друзей'}

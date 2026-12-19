@@ -78,7 +78,7 @@ export default function DetailsScreen() {
         router.push({ pathname: '/player', params: { url, title: media?.title || media?.name } });
     };
 
-    const currentStatus = getItemStatus(id);
+    const currentStatus = getItemStatus(id, type);
 
     if (loading || !media) {
         return (
@@ -197,7 +197,7 @@ export default function DetailsScreen() {
                         <View style={styles.statusModal}>
                             <Text style={styles.statusTitle}>Статус в библиотеке</Text>
                             {LIBRARY_STATUSES.map(st => (
-                                <Pressable key={st.id} onPress={() => { setItemStatus(media, type, st.id); setStatusPickerOpen(false); }} style={[styles.statusOption, { borderColor: st.color }]}>
+                                <Pressable key={st.id} onPress={async () => { if (await setItemStatus(media, type, st.id)) setStatusPickerOpen(false); }} style={[styles.statusOption, { borderColor: st.color }]}>
                                     <Text style={[styles.statusOptionText, { color: st.color }]}>{st.icon} {st.label}</Text>
                                 </Pressable>
                             ))}
