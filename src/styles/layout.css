@@ -51,11 +51,11 @@
 .nav-item svg { width: 21px; height: 21px; stroke-width: 1.7; }
 .nav .nav-item.active, .nav .nav-item:hover { color: #fff; }
 @media (min-width: 900px) {
-    .header { padding-inline: 40px; height: 64px; background: linear-gradient(#100d0ed9, transparent); }
+    .header { padding-inline: 40px; height: 64px; background: linear-gradient(#100d0ee0, #100d0e99 65%, transparent); }
     .header .brand-home { font-size: 24px; }
     .header-nav { display: flex; margin-left: 16px; height: 100%; }
     .header .header-nav-item {
-        color: #ffffffa8; font-size: 14px; font-weight: 650; padding: 0 16px; letter-spacing: -.03em; white-space: nowrap;
+        color: #ffffffc9; font-size: 14px; font-weight: 650; padding: 0 16px; letter-spacing: -.03em; white-space: nowrap;
         text-shadow: 0 1px 4px #0004;
     }
     .header .header-nav-item:is(:hover, .active) { color: white; }
@@ -63,6 +63,10 @@
     .header.searching .brand-home, .header.searching .notif-bell { display: flex; }
     .nav { display: none; }
     .header-search { width: 220px; }
+    .header:not(.solid, .scrolled, .searching) .header-search {
+        background: #100d0ebd; box-shadow: 0 0 0 1px #ffffff45; backdrop-filter: blur(16px);
+    }
+    .header-search input::placeholder, .header-search > svg { color: #dedadb; }
     .header-search input { padding: 0 14px 0 36px; font-size: 14px; }
     .header-search:focus-within, .searching .header-search { width: 260px; }
 }
