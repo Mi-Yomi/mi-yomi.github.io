@@ -1,3 +1,4 @@
+import Poster from './Poster.jsx';
 import { savedTitle } from '../../lib/utils.js';
 import { useState } from 'react';
 import { useApp } from '../../context/AppContext.jsx';
@@ -7,7 +8,7 @@ import '../../styles/titles.css';
 
 export default function TitleTile({ item, onRemove }) {
     const { openDetails, setAddToCollectionItem, favorites, toggleFavorite, watchlist } = useApp();
-    const [imageFailed, setImageFailed] = useState(false);
+    const [failedPoster, setFailedPoster] = useState(null);
     const type = item.media_type || (item.first_air_date ? 'tv' : 'movie');
     const title = item.title || item.name;
     const year = (item.release_date || item.first_air_date || '').slice(0, 4);
@@ -16,8 +17,8 @@ export default function TitleTile({ item, onRemove }) {
         <article className="title-tile">
             <button className="tile-open" onClick={() => openDetails(item, type)}>
                 <span className="tile-cover" aria-hidden="true">
-                    {item.poster_path && !imageFailed
-                        ? <img loading="lazy" decoding="async" src={IMG + item.poster_path} onError={() => setImageFailed(true)} alt="" />
+                    {item.poster_path && failedPoster !== item.poster_path
+                        ? <Poster src={IMG + item.poster_path} onError={() => setFailedPoster(item.poster_path)} />
                         : <span className="tile-empty">{I.film}{title}</span>}
                     <span className="tile-play">{I.play}</span>
                 </span>

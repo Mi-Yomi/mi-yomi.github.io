@@ -1,24 +1,13 @@
-import { memo, useState, useCallback, useRef, useEffect } from 'react';
+import Poster from './Poster.jsx';
+import { memo, useState } from 'react';
 import { I } from '../../lib/icons.jsx';
 import { IMG_SM, IMG } from '../../lib/config.js';
 import { isAnime } from '../../lib/api/tmdb.js';
 import { GENRE_NAMES } from '../../lib/utils.js';
 
-const Card = memo(function Card({ item, onSelect, onFav, isFav, type = 'movie', onBookmark, isBookmarked, gridMode = false, index = 0 }) {
-    const [imgLoaded, setImgLoaded] = useState(false);
-    const cardRef = useRef(null);
-    const [visible, setVisible] = useState(false);
-
-    useEffect(() => {
-        const el = cardRef.current;
-        if (!el) return;
-        const observer = new IntersectionObserver(
-            ([entry]) => { if (entry.isIntersecting) { setVisible(true); observer.disconnect(); } },
-            { rootMargin: '100px' }
-        );
-        observer.observe(el);
-        return () => observer.disconnect();
-    }, []);
+const Card = memo(function Card({ item, onSelect, onFav, isFav, type = 'movie', onBookmark, isBookmarked, gridMode = false }) {
+    const [loadedPoster, setLoadedPoster] = useState(null);
+    const [brokenPoster, setBrokenPoster] = useState(null);
 
     const year = (item.release_date || item.first_air_date || '').split('-')[0];
     const rating = item.vote_average?.toFixed(1);
@@ -27,29 +16,24 @@ const Card = memo(function Card({ item, onSelect, onFav, isFav, type = 'movie', 
     const animeFlag = isAnime(item);
     const ratingCls = ratingNum >= 7 ? 'rating-green' : ratingNum >= 5 ? 'rating-yellow' : 'rating-red';
     const releaseStr = item.release_date || item.first_air_date || '';
-    const isNew = releaseStr && (Date.now() - new Date(releaseStr).getTime()) < 30 * 24 * 60 * 60 * 1000;
+    const days = (Date.now() - Date.parse(releaseStr)) / 86400000;
+    const isNew = days >= 0 && days < 30;
     const imgBase = gridMode ? IMG : IMG_SM;
     const firstGenre = item.genre_ids?.[0] ? GENRE_NAMES[item.genre_ids[0]] : null;
-    const eagerLoad = index < 6;
-
-    const handleImageLoad = useCallback(() => setImgLoaded(true), []);
+    const name = item.title || item.name;
+    const poster = item.poster_path && imgBase + item.poster_path;
 
     return (
-        <div
-            ref={cardRef}
-            className={`card ${visible ? 'card-visible' : ''}`}
-            style={{ '--card-index': Math.min(index, 5) }}
-            onClick={() => onSelect(item, isTV ? 'tv' : 'movie')}
-        >
+        <div className="card">
+            <button type="button" className="card-open" aria-label={`Открыть ${name}${year ? ', ' + year : ''}`}
+                onClick={() => onSelect(item, isTV ? 'tv' : 'movie')} />
             <div className="card-poster-wrap">
-                {item.poster_path ? (
-                    <img
-                        className={`card-poster ${imgLoaded ? 'loaded' : ''}`}
-                        src={`${imgBase}${item.poster_path}`}
-                        alt={item.title || item.name}
-                        loading={eagerLoad ? 'eager' : 'lazy'}
-                        onLoad={handleImageLoad}
-                        decoding="async"
+                {poster && brokenPoster !== poster ? (
+                    <Poster
+                        className={`card-poster ${loadedPoster === poster ? 'loaded' : ''}`}
+                        src={poster}
+                        onLoad={() => setLoadedPoster(poster)}
+                        onError={() => setBrokenPoster(poster)}
                     />
                 ) : (
                     <div className="card-poster card-poster-ph">{item.title || item.name}</div>
@@ -57,7 +41,7 @@ const Card = memo(function Card({ item, onSelect, onFav, isFav, type = 'movie', 
                 {isNew && <div className="card-new-badge">Новинка</div>}
                 {onBookmark && (
                     <button className={`card-bookmark ${isBookmarked ? 'active' : ''}`} onClick={e => { e.stopPropagation(); onBookmark(item, isTV ? 'tv' : 'movie'); }}
-                        aria-label={isBookmarked ? 'Убрать из «Буду смотреть»' : 'Буду смотреть'} aria-pressed={isBookmarked}>
+                        aria-label={isBookmarked ? 'Убрать из моего списка' : 'Добавить в мой список'} aria-pressed={isBookmarked}>
                         <svg viewBox="0 0 24 24" fill={isBookmarked ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
                     </button>
                 )}

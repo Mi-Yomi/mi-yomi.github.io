@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useRef } from 'react';
 import { View, Text, TextInput, FlatList, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -16,22 +16,27 @@ export default function SearchScreen() {
     const cardWidth = Math.floor((width - PADDING * 2 - CARD_GAP) / 2);
     const [query, setQuery] = useState('');
     const [results, setResults] = useState([]);
-    const [loading, setLoading] = useState(false);
+    const [status, setStatus] = useState('');
+    const version = useRef(0);
 
-    const search = useCallback(async () => {
-        if (!query.trim()) return;
-        setLoading(true);
+    const changeQuery = value => {
+        version.current++;
+        setQuery(value);
         setResults([]);
-        try {
-            const data = await api(`/search/multi?query=${encodeURIComponent(query.trim())}`);
-            const items = (data?.results || []).filter(r => (r.media_type === 'movie' || r.media_type === 'tv') && (r.poster_path || r.backdrop_path));
-            setResults(items);
-        } catch (e) {
-            console.warn(e);
-        } finally {
-            setLoading(false);
-        }
-    }, [query]);
+        setStatus('');
+    };
+
+    const search = async () => {
+        const term = query.trim();
+        if (!term) return;
+        const current = ++version.current;
+        setStatus('Поиск…');
+        const data = await api(`/search/multi?query=${encodeURIComponent(term)}`);
+        if (current !== version.current) return;
+        const items = (data?.results || []).filter(r => r.media_type === 'movie' || r.media_type === 'tv');
+        setResults(items);
+        setStatus(!data ? 'Не удалось загрузить результаты. Нажмите «Найти» ещё раз.' : items.length ? '' : 'Ничего не найдено');
+    };
 
     return (
         <View style={styles.container}>
@@ -44,17 +49,16 @@ export default function SearchScreen() {
                     placeholder="Поиск фильмов и сериалов..."
                     placeholderTextColor={theme.textMuted}
                     value={query}
-                    onChangeText={setQuery}
+                    onChangeText={changeQuery}
                     onSubmitEditing={search}
                     returnKeyType="search"
                     autoFocus
                 />
-                <Pressable onPress={search} style={styles.searchBtn}>
+                <Pressable disabled={!query.trim()} onPress={search} style={styles.searchBtn}>
                     <Text style={styles.searchBtnText}>Найти</Text>
                 </Pressable>
             </View>
-            {loading && <Text style={styles.status}>Поиск...</Text>}
-            {!loading && results.length === 0 && query && <Text style={styles.status}>Ничего не найдено</Text>}
+            {status ? <Text style={styles.status}>{status}</Text> : null}
             <FlatList
                 data={results}
                 keyExtractor={item => `${item.media_type}-${item.id}`}

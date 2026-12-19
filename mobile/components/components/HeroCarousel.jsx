@@ -1,5 +1,5 @@
 import { memo, useRef, useState, useCallback } from 'react';
-import { View, Text, FlatList, Pressable, StyleSheet, Dimensions, useWindowDimensions } from 'react-native';
+import { View, Text, FlatList, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -7,12 +7,10 @@ import { BACKDROP } from '../../lib/config';
 import { ratingColor } from '../../lib/utils';
 import { theme } from '../../theme';
 
-const { width: SCREEN_W } = Dimensions.get('window');
-
 const HeroCarousel = memo(function HeroCarousel({ items = [], badgePrefix = 'В тренде', badgeIcon = '🔥', defaultType }) {
     const router = useRouter();
     const [activeIndex, setActiveIndex] = useState(0);
-    const flatRef = useRef(null);
+    const { width } = useWindowDimensions();
     const heroItems = items.filter(i => i.backdrop_path).slice(0, 5);
 
     const onViewableItemsChanged = useCallback(({ viewableItems }) => {
@@ -26,7 +24,7 @@ const HeroCarousel = memo(function HeroCarousel({ items = [], badgePrefix = 'В 
     const renderItem = ({ item, index }) => {
         const type = item.media_type || defaultType || (item.first_air_date ? 'tv' : 'movie');
         return (
-            <Pressable style={styles.slide} onPress={() => router.push(`/details/${type}/${item.id}`)}>
+            <Pressable style={[styles.slide, { width }]} onPress={() => router.push(`/details/${type}/${item.id}`)}>
                 <Image source={{ uri: `${BACKDROP}${item.backdrop_path}` }} style={styles.bg} contentFit="cover" transition={400} />
                 <LinearGradient colors={['transparent', 'rgba(0,0,0,0.3)', theme.bg]} locations={[0, 0.5, 1]} style={styles.grad} />
                 <View style={styles.content}>
@@ -45,7 +43,7 @@ const HeroCarousel = memo(function HeroCarousel({ items = [], badgePrefix = 'В 
 
     return (
         <View style={styles.container}>
-            <FlatList ref={flatRef} data={heroItems} renderItem={renderItem} keyExtractor={item => String(item.id)} horizontal pagingEnabled showsHorizontalScrollIndicator={false} onViewableItemsChanged={onViewableItemsChanged} viewabilityConfig={viewabilityConfig} />
+            <FlatList data={heroItems} renderItem={renderItem} keyExtractor={item => (item.media_type || defaultType) + ':' + item.id} horizontal pagingEnabled showsHorizontalScrollIndicator={false} onViewableItemsChanged={onViewableItemsChanged} viewabilityConfig={viewabilityConfig} />
             <View style={styles.dots}>
                 {heroItems.map((_, i) => (
                     <View key={i} style={[styles.dot, activeIndex === i && styles.dotActive]} />
@@ -58,7 +56,7 @@ const HeroCarousel = memo(function HeroCarousel({ items = [], badgePrefix = 'В 
 const styles = StyleSheet.create({
     container: { height: 420, marginBottom: 20 },
     skeleton: { height: 420, backgroundColor: theme.surface, marginBottom: 20 },
-    slide: { width: SCREEN_W, height: 420, position: 'relative' },
+    slide: { height: 420, position: 'relative' },
     bg: { ...StyleSheet.absoluteFillObject },
     grad: { ...StyleSheet.absoluteFillObject },
     content: { position: 'absolute', bottom: 28, left: 16, right: 16 },

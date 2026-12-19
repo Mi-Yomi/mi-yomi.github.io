@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext.jsx';
 import { I } from '../../lib/icons.jsx';
+import { formatWatchTime } from '../../lib/utils.js';
 import { allohaPlayerUrl, buildPlayerSources } from '../../lib/playerSources.js';
 import AnixartPanel from './AnixartPanel.jsx';
 
@@ -24,10 +25,11 @@ export default function InlinePlayer() {
     );
 
     const selectedRef = useRef(null);
-    const hdrezkaReqRef = useRef(0);
     const hdrezkaAbortRef = useRef(null);
     const playerFrameRef = useRef(null);
     const [resolveError, setResolveError] = useState('');
+    const [verification, setVerification] = useState(false);
+    const [attempt, setAttempt] = useState(0);
     const [unlabeledEpisodes, setUnlabeledEpisodes] = useState([]);
 
     const playNamedVoiceover = useCallback((season, episode, missing) => {
@@ -50,16 +52,36 @@ export default function InlinePlayer() {
         return src.url;
     }, [media]);
 
-    // Stable callback for the Anixart panel (recreating it would re-trigger its search loop)
-    const playAnixart = useCallback((url) => playSource(url, 'Anixart'), [playSource]);
+    const animeSelected = useRef(false);
+    const playAnixart = useCallback((url, position, manual) => {
+        if (!url) {
+            setPlayerLoaded(false);
+            setPlayerUrl('');
+            setPlayerError(url === false);
+            setResolveError(url === false ? 'Anixart не вернул серии. Попробуйте другую озвучку или источник.' : '');
+            return;
+        }
+        const episode = Number(position) || 1;
+        setCurrentEpisode(episode);
+        playSource(url, 'Anixart', currentSeason, episode, { auto: !manual && !animeSelected.current });
+    }, [setPlayerLoaded, setPlayerUrl, setPlayerError, setCurrentEpisode, playSource, currentSeason]);
+
+    const cancelResolve = useCallback(() => {
+        hdrezkaAbortRef.current?.abort();
+        hdrezkaAbortRef.current = null;
+    }, []);
 
     const selectSource = useCallback((src) => {
         if (!src || !media) return;
-        const myReq = ++hdrezkaReqRef.current;
-        hdrezkaAbortRef.current?.abort();
+        selectedRef.current = media.id;
+        if (src.name === playerSource) setAttempt(n => n + 1);
+        cancelResolve();
         if (playerTimerRef.current) clearTimeout(playerTimerRef.current);
         setResolveError('');
+        setVerification(false);
+        setUnlabeledEpisodes([]);
         if (src.special === 'anixart') {
+            animeSelected.current = true;
             // Anixart has its own voiceover/episode panel that drives the iframe
             setPlayerSource('Anixart');
             setPlayerUrl('');
@@ -73,17 +95,18 @@ export default function InlinePlayer() {
             // (a 302 from the function drops the Referer cinemar.cc needs).
             const controller = new AbortController();
             hdrezkaAbortRef.current = controller;
-            const timer = setTimeout(() => controller.abort(), 60000);
+            const timer = setTimeout(() => controller.abort(), 20000);
             setPlayerSource('HDRezka'); setPlayerUrl(''); setPlayerLoaded(false); setPlayerError(false);
             fetch(src.resolveUrl, { signal: controller.signal })
                 .then(async (r) => {
                     const j = await r.json();
-                    if (myReq !== hdrezkaReqRef.current) return;
-                    if (!r.ok || !j?.ok || !j.embed) throw new Error(j?.error || 'HDRezka не нашёл плеер для этого названия.');
+                    if (hdrezkaAbortRef.current !== controller) return;
+                    if (!r.ok || !j?.ok || !j.embed) throw new Error(j?.error || 'HDRezka не нашёл плеер с таким названием, годом и типом. Выберите другой источник.');
                     const missing = Array.isArray(j.unlabeledEpisodes) ? j.unlabeledEpisodes : [];
                     setUnlabeledEpisodes(missing);
                     if (!playNamedVoiceover(currentSeason, currentEpisode, missing)) {
                         const url = new URL(j.embed);
+                        setVerification(j.verification === true);
                         if (missing.length) {
                             url.searchParams.set('season', currentSeason);
                             url.searchParams.set('episode', currentEpisode);
@@ -92,7 +115,7 @@ export default function InlinePlayer() {
                     }
                 })
                 .catch((error) => {
-                    if (myReq !== hdrezkaReqRef.current) return;
+                    if (hdrezkaAbortRef.current !== controller) return;
                     setResolveError(error.name === 'AbortError'
                         ? 'HDRezka не ответил вовремя. Попробуйте позже или выберите другой источник.'
                         : error.message);
@@ -102,7 +125,7 @@ export default function InlinePlayer() {
             return;
         }
         playSource(urlFor(src, currentSeason, currentEpisode), src.name, currentSeason, currentEpisode);
-    }, [media, currentSeason, currentEpisode, playSource, urlFor, setPlayerSource, setPlayerUrl, setPlayerLoaded, setPlayerError, playerTimerRef, playNamedVoiceover]);
+    }, [cancelResolve, media, playerSource, currentSeason, currentEpisode, playSource, urlFor, setPlayerSource, setPlayerUrl, setPlayerLoaded, setPlayerError, playerTimerRef, playNamedVoiceover]);
 
     useEffect(() => {
         if (playerSource !== 'HDRezka' || !playerUrl || !unlabeledEpisodes.length) return;
@@ -124,27 +147,34 @@ export default function InlinePlayer() {
     // Reset selection when the title changes so we re-pick for the new media.
     useEffect(() => {
         selectedRef.current = null;
-        hdrezkaReqRef.current++; // invalidate any in-flight HDRezka resolve
-        hdrezkaAbortRef.current?.abort();
+        animeSelected.current = false;
         setResolveError('');
+        setVerification(false);
         setUnlabeledEpisodes([]);
         setPlayerError(false);
         setPlayerUrl('');
         setPlayerLoaded(false);
-        return () => {
-            hdrezkaReqRef.current++;
-            hdrezkaAbortRef.current?.abort();
-        };
-    }, [media?.id, setPlayerUrl, setPlayerLoaded, setPlayerError]);
+        return cancelResolve;
+    }, [media?.id, media?.media_type, cancelResolve, setPlayerUrl, setPlayerLoaded, setPlayerError]);
 
-    // Auto-load a default player once the Russian sources have settled.
     useEffect(() => {
-        if (!media || sourceLoading) return;
+        if (!playerUrl || playerLoaded) return;
+        const timer = setTimeout(() => setPlayerError(true), 15000);
+        playerTimerRef.current = timer;
+        return () => clearTimeout(timer);
+    }, [playerUrl, playerLoaded, playerTimerRef, attempt, setPlayerError]);
+
+    // Start the first playable source as soon as the saved preference can be honored.
+    useEffect(() => {
+        if (!media) return;
         if (selectedRef.current === media.id) return;
         if (sources.length === 0) return;
-        selectedRef.current = media.id;
         let preferred = null;
-        try { preferred = localStorage.getItem('hades_preferred_source'); } catch { /* ignore */ }
+        try { preferred = localStorage.getItem('hades_preferred_source'); } catch { /* storage disabled */ }
+        if (sourceLoading && (preferred
+            ? !sources.some(s => s.name === preferred)
+            : !sources.some(s => s.id === 'rutube' || s.id === 'collaps'))) return;
+        selectedRef.current = media.id;
         // Honor an Anixart preference (its panel auto-loads the first episode)
         if (preferred === 'Anixart' && sources.some(s => s.special === 'anixart')) {
             setPlayerSource('Anixart'); setPlayerUrl('');
@@ -163,25 +193,25 @@ export default function InlinePlayer() {
     const isTv = media.media_type === 'tv';
     const builtin = isRuSource(playerSource);
     const activeSrc = sources.find(s => s.name === playerSource);
+    const resumeAt = activeSrc?.id === 'rutube' && playerUrl ? Number(new URL(playerUrl).searchParams.get('t')) : 0;
     // Ad-heavy balancers (yohoho) get sandboxed so they can't redirect the whole app
     // or spawn popups, while still being allowed to run their player.
     const frameSandbox = activeSrc?.ads ? 'allow-scripts allow-same-origin allow-forms allow-presentation' : undefined;
-    // Both HDRezka and Collaps choose a playable embedded host from document.referrer.
-    // Collaps only needs our origin; HDRezka needs the full referrer for its redirect.
-    // All other providers remain no-referrer for privacy.
-    const frameReferrer = activeSrc?.id === 'hdrezka'
+    const frameReferrer = activeSrc?.id === 'hdrezka' && !verification
         ? 'unsafe-url'
-        : activeSrc?.needsReferrer ? 'origin' : 'no-referrer';
-    const maxEp = seasonsData.find(s => s.season_number === currentSeason)?.episode_count || 24;
+        : activeSrc?.needsReferrer || verification ? 'origin' : 'no-referrer';
+    const numbers = seasonsData.length ? seasonsData.map(s => s.season_number)
+        : Array.from({ length: media.number_of_seasons || 1 }, (_, i) => i + 1);
+    const maxEp = seasonsData.find(s => s.season_number === currentSeason)?.episode_count ?? 24;
 
     const retry = () => {
-        if (activeSrc?.special === 'hdrezka' && !playerUrl) {
+        if (activeSrc && !playerUrl) {
             selectSource(activeSrc);
             return;
         }
         setPlayerError(false);
         setPlayerLoaded(false);
-        setPlayerUrl(playerUrl + (playerUrl.includes('?') ? '&' : '?') + '_r=' + Date.now());
+        setAttempt(n => n + 1);
     };
 
     return (
@@ -190,7 +220,7 @@ export default function InlinePlayer() {
                 <div className="player-picker-label">{I.play} Где смотреть</div>
                 <div className="player-tabs">
                     {ruSources.map(s => (
-                        <button key={s.id} className={`player-tab ${playerSource === s.name ? 'active' : ''}`} onClick={() => selectSource(s)}>
+                        <button key={s.id} className={`player-tab ${playerSource === s.name ? 'active' : ''}`} aria-pressed={playerSource === s.name} onClick={() => selectSource(s)}>
                             <span className="ru-badge">RU</span> {s.name}
                         </button>
                     ))}
@@ -201,7 +231,7 @@ export default function InlinePlayer() {
                     <div className="player-tabs player-tabs-en">
                         <span className="player-tabs-sub">Англ. / без перевода:</span>
                         {enSources.map(s => (
-                            <button key={s.id} className={`player-tab en ${playerSource === s.name ? 'active' : ''}`} onClick={() => selectSource(s)}>
+                            <button key={s.id} className={`player-tab en ${playerSource === s.name ? 'active' : ''}`} aria-pressed={playerSource === s.name} onClick={() => selectSource(s)}>
                                 {s.name}
                             </button>
                         ))}
@@ -210,9 +240,23 @@ export default function InlinePlayer() {
             </div>
 
             {playerSource === 'Anixart' && (
-                <AnixartPanel media={media} onPlay={playAnixart} />
+                <AnixartPanel key={attempt} media={media} episode={currentEpisode} onPlay={playAnixart} />
             )}
 
+            {resumeAt > 0 && (
+                <div className="player-resume">
+                    <span>{I.clock} Продолжение с {formatWatchTime(resumeAt)}</span>
+                    <button onClick={() => playSource(activeSrc.url, activeSrc.name, 1, 1, { auto: true, fromStart: true })}>
+                        {I.refresh} С начала
+                    </button>
+                </div>
+            )}
+
+            {verification && playerSource === 'HDRezka' && playerUrl && (
+                <div className="player-builtin-hint" role="status">
+                    HDRezka может попросить пройти проверку в плеере. Можно выбрать другой источник выше.
+                </div>
+            )}
             <div className="player-frame inline">
                 {playerError && (
                     <div className="player-error-overlay" role="alert">
@@ -232,7 +276,8 @@ export default function InlinePlayer() {
                         )}
                         <iframe
                             ref={playerFrameRef}
-                            key={playerUrl}
+                            key={playerUrl + ':' + attempt}
+                            onError={() => setPlayerError(true)}
                             src={playerUrl}
                             title={media.title || media.name}
                             allowFullScreen
@@ -268,14 +313,14 @@ export default function InlinePlayer() {
                             <div className="player-source-badge">{seasonsData.find(s => s.season_number === currentSeason)?.name || `Сезон ${currentSeason}`}</div>
                         </div>
                         <div className="episode-row">
-                            {Array.from({ length: media.number_of_seasons || 1 }, (_, i) => i + 1).map(s => (
-                                <button key={s} className={`episode-btn ${currentSeason === s ? 'active' : ''}`} onClick={() => { setCurrentSeason(s); setCurrentEpisode(1); updatePlayerEpisode(s, 1); tg?.HapticFeedback?.impactOccurred?.('light'); }}>{s}</button>
+                            {numbers.map(s => (
+                                <button key={s} className={`episode-btn ${currentSeason === s ? 'active' : ''}`} aria-pressed={currentSeason === s} onClick={() => { if (s !== currentSeason) { setCurrentSeason(s); setCurrentEpisode(1); updatePlayerEpisode(s, 1); } }}>{s}</button>
                             ))}
                         </div>
                         <div className="episode-picker-title episode-picker-subtitle">Серия {currentEpisode} из {seasonsData.find(s => s.season_number === currentSeason)?.episode_count || '?'}</div>
                         <div className="episode-row">
                             {Array.from({ length: maxEp }, (_, i) => i + 1).map(e => (
-                                <button key={e} className={`episode-btn ${currentEpisode === e ? 'active' : ''}`} onClick={() => { setCurrentEpisode(e); updatePlayerEpisode(currentSeason, e); tg?.HapticFeedback?.impactOccurred?.('light'); }}>{e}</button>
+                                <button key={e} className={`episode-btn ${currentEpisode === e ? 'active' : ''}`} aria-pressed={currentEpisode === e} onClick={() => { if (e !== currentEpisode) { setCurrentEpisode(e); updatePlayerEpisode(currentSeason, e); } }}>{e}</button>
                             ))}
                         </div>
                     </div>

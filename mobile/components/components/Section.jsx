@@ -15,7 +15,7 @@ const Section = memo(function Section({ title, icon, items, loading: isLoading, 
             {isLoading || !items?.length ? (
                 <FlatList horizontal data={[1,2,3,4,5]} renderItem={() => <SkeletonCard />} keyExtractor={(_, i) => `skel-${i}`} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row} />
             ) : (
-                <FlatList horizontal data={items} renderItem={({ item }) => <MediaCard item={{ ...item, media_type: item.media_type || type }} />} keyExtractor={item => String(item.id)} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row} />
+                <FlatList horizontal data={items} renderItem={({ item }) => <MediaCard item={{ ...item, media_type: item.media_type || type }} />} keyExtractor={item => (item.media_type || type) + ':' + item.id} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row} />
             )}
         </View>
     );

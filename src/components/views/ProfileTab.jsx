@@ -1,5 +1,8 @@
+import ReviewPoster from '../common/ReviewPoster.jsx';
+import UserAvatar from '../common/UserAvatar.jsx';
 import { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext.jsx';
+import { savedTitle } from '../../lib/utils.js';
 import { I } from '../../lib/icons.jsx';
 import Card from '../common/Card.jsx';
 import ProfileHeader from './ProfileHeader.jsx';
@@ -11,12 +14,13 @@ import { LIBRARY_STATUSES } from '../../lib/libraryStatuses.js';
 
 export default function ProfileTab() {
   const [editor, setEditor] = useState(null);
+  const [favoriteLimit, setFavoriteLimit] = useState(30);
   const [libFilter, setLibFilter] = useState('all');
   const {
     favorites, history, reviews, collections, friendRequests, favCount, histCount, revCount, loadMore, loadingMore,
     profileTab, setProfileTab, tg, profileCompletion, userProfile, deferredImages,
     librarySort, setLibrarySort, sortItems, openDetails,
-    toggleFavorite, reviewPosters, IMG,
+    toggleFavorite, IMG,
     saveCollection, deleteCollection,
     friendSearch, setFriendSearch, searchUser, searchResult,
     sendFriendRequest, loadFriendProfile, acceptFriend, declineFriend, friends,
@@ -136,16 +140,16 @@ export default function ProfileTab() {
                 </div>
             )}
 
-            {profileTab === 'favorites' && (favorites.length > 0 ? <div className="library-grid">{sortItems(favorites, librarySort).map(f => <Card key={f.media_type + ':' + f.item_id} item={{...f, id: f.item_id}} onSelect={openDetails} onFav={toggleFavorite} isFav={true} type={f.media_type} />)}</div> : <div className="library-empty"><div className="library-empty-icon">{I.heart}</div><div className="library-empty-text">Пока ничего не добавлено</div><div className="library-empty-hint">Нажмите на сердце на любом фильме</div></div>)}
-            {profileTab === 'history' && (history.length > 0 ? <div className="library-grid">{sortItems(history, librarySort).map(h => <Card key={h.item_id} item={{...h, id: h.item_id}} onSelect={openDetails} onFav={toggleFavorite} isFav={favorites.some(fav => fav.item_id === h.item_id)} type={h.media_type} />)}</div> : <div className="library-empty"><div className="library-empty-icon">{I.clock}</div><div className="library-empty-text">История пуста</div><div className="library-empty-hint">Начните смотреть — всё появится здесь</div></div>)}
+            {profileTab === 'favorites' && (favorites.length > 0 ? <div className="library-grid">{sortItems(favorites, librarySort).slice(0, favoriteLimit).map(f => <Card key={f.media_type + ':' + f.item_id} item={{...f, id: f.item_id}} onSelect={openDetails} onFav={toggleFavorite} isFav={true} type={f.media_type} />)}</div> : <div className="library-empty"><div className="library-empty-icon">{I.heart}</div><div className="library-empty-text">Пока ничего не добавлено</div><div className="library-empty-hint">Нажмите на сердце на любом фильме</div></div>)}
+            {profileTab === 'history' && (history.length > 0 ? <div className="library-grid">{sortItems(history, librarySort).map(h => <Card key={h.media_type + ':' + h.item_id} item={{...h, id: h.item_id}} onSelect={openDetails} onFav={toggleFavorite} isFav={!!savedTitle(favorites, { id: h.item_id }, h.media_type)} type={h.media_type} />)}</div> : <div className="library-empty"><div className="library-empty-icon">{I.clock}</div><div className="library-empty-text">История пуста</div><div className="library-empty-hint">Начните смотреть — всё появится здесь</div></div>)}
 
             {profileTab === 'reviews' && (reviews.length > 0 ? reviews.map(r => {
                 const rCls = r.rating >= 7 ? 'high' : r.rating >= 5 ? 'mid' : 'low';
-                const posterSrc = (favorites.find(f => f.item_id === r.movie_id)?.poster_path) || (history.find(h => h.item_id === r.movie_id)?.poster_path) || reviewPosters[r.movie_id] || null;
                 return (
                     <div key={r.id || r.movie_id} className="friend-review-card">
-                        <div className="friend-review-top" onClick={() => openDetails({ id: r.movie_id }, r.media_type || 'movie')}>
-                            {posterSrc ? <img className="friend-review-poster" src={`${IMG}${posterSrc}`} alt="" /> : <div className="friend-review-poster-ph">{I.film}</div>}
+                        <div className="friend-review-top">
+                            <button className="card-open" aria-label={'Открыть ' + r.title} onClick={() => openDetails({ id: r.movie_id }, r.media_type || 'movie')} />
+                            <ReviewPoster review={r} favorites={favorites} history={history} />
                             <div className="friend-review-info">
                                 <div className="friend-review-title">{r.title}</div>
                                 <div className="friend-review-year">{r.media_type === 'tv' ? 'Сериал' : 'Фильм'}</div>
@@ -154,7 +158,7 @@ export default function ProfileTab() {
                         </div>
                         <div className="friend-review-body">{r.content}</div>
                         {r.created_at && <div style={{padding:'0 16px 8px',fontSize:10,color:'var(--text-muted)'}}>{new Date(r.created_at).toLocaleDateString('ru-RU', {day:'numeric',month:'long',year:'numeric'})}</div>}
-                        <div className="friend-review-action" onClick={() => openDetails({ id: r.movie_id }, r.media_type || 'movie')}>{I.play} Открыть фильм</div>
+                        <button className="friend-review-action" onClick={() => openDetails({ id: r.movie_id }, r.media_type || 'movie')}>{I.play} {r.media_type === 'tv' ? 'Открыть сериал' : 'Открыть фильм'}</button>
                     </div>
                 );
             }) : <div className="library-empty"><div className="library-empty-icon">{I.penTool}</div><div className="library-empty-text">Нет отзывов</div><div className="library-empty-hint">Откройте фильм и оставьте отзыв</div></div>)}
@@ -166,13 +170,19 @@ export default function ProfileTab() {
                         <div key={col.id} className="collection-card">
                             <div className="collection-card-head"><div className="collection-card-title">{col.title}</div><div className="collection-card-count">{(col.items || []).length} шт.</div></div>
                             <div className="collection-card-posters">
-                                {(col.items || []).slice(0, 5).map(item => (
-                                    item.poster_path ? <img key={item.id} className="collection-card-poster" src={`${IMG}${item.poster_path}`} alt="" onClick={() => openDetails({id: item.id}, item.media_type || 'movie')} /> : <div key={item.id} className="collection-card-poster-ph"></div>
+                                {(col.items || []).map(item => (
+                                    <button className="collection-open" key={(item.media_type || 'movie') + ':' + item.id}
+                                        aria-label={'Открыть ' + (item.title || item.name || 'карточку')}
+                                        onClick={() => openDetails(item, item.media_type || 'movie')}>
+                                        {item.poster_path
+                                            ? <img className="collection-card-poster" src={`${IMG}${item.poster_path}`} loading="lazy" alt="" />
+                                            : <span className="collection-card-poster-ph">{item.title || item.name}</span>}
+                                    </button>
                                 ))}
                             </div>
                             <div style={{display:'flex',gap:6,marginTop:10}}>
                                 <button style={{flex:1,padding:'8px',borderRadius:8,background:'var(--surface-2)',border:'1px solid var(--border)',color:'var(--text)',fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:'inherit',display:'flex',alignItems:'center',justifyContent:'center',gap:4}} onClick={() => setEditor({ list: col })}><span className="tab-icon">{I.edit}</span> Изменить</button>
-                                <button style={{padding:'8px 12px',borderRadius:8,background:'rgba(229,9,20,0.1)',border:'1px solid rgba(229,9,20,0.2)',color:'var(--accent)',fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:'inherit',display:'flex',alignItems:'center',justifyContent:'center'}} onClick={() => deleteCollection(col.id)}><span className="tab-icon">{I.trash}</span></button>
+                                <button style={{padding:'8px 12px',borderRadius:8,background:'rgba(229,9,20,0.1)',border:'1px solid rgba(229,9,20,0.2)',color:'var(--accent)',fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:'inherit',display:'flex',alignItems:'center',justifyContent:'center'}} aria-label={'Удалить коллекцию ' + col.title} onClick={() => deleteCollection(col.id)}><span className="tab-icon">{I.trash}</span></button>
                             </div>
                         </div>
                     )) : <div className="library-empty"><div className="library-empty-icon">{I.folder}</div><div className="library-empty-text">Нет коллекций</div><div className="library-empty-hint">Создайте свою первую коллекцию</div></div>}
@@ -192,7 +202,7 @@ export default function ProfileTab() {
                     </div>
                     {searchResult && searchResult !== 'not_found' && (
                         <div className="friend-card found">
-                            <div className="friend-avatar">{searchResult.avatar_url ? <img src={searchResult.avatar_url} alt="" /> : searchResult.username?.[0]?.toUpperCase()}</div>
+                            <UserAvatar profile={searchResult} className="friend-avatar" />
                             <div className="friend-info"><div className="friend-name">{searchResult.username}</div><div className="friend-tag">#{searchResult.tag}</div></div>
                             <button className="friend-btn accept" onClick={() => sendFriendRequest(searchResult.id)}>{I.userPlus} Добавить</button>
                         </div>
@@ -205,7 +215,7 @@ export default function ProfileTab() {
                             <div className="friends-grid">
                                 {friendRequests.map(req => (
                                     <div key={req.requestId} className="friend-card request">
-                                        <div className="friend-avatar">{req.avatar_url ? <img src={req.avatar_url} alt="" /> : req.username?.[0]?.toUpperCase()}</div>
+                                        <UserAvatar profile={req} className="friend-avatar" />
                                         <div className="friend-info"><div className="friend-name">{req.username}</div><div className="friend-tag">хочет дружить</div></div>
                                         <div className="friend-actions">
                                             <button className="friend-btn accept icon" onClick={() => acceptFriend(req.requestId)} aria-label="Принять заявку">{I.check}</button>
@@ -222,11 +232,11 @@ export default function ProfileTab() {
                             <div className="friends-heading">{I.users} Мои друзья <span className="watchlist-badge">{friends.length}</span></div>
                             <div className="friends-grid">
                                 {friends.map(f => (
-                                    <div key={f.id} className="friend-card" onClick={() => loadFriendProfile(f)}>
-                                        <div className="friend-avatar">{f.avatar_url ? <img src={f.avatar_url} alt="" /> : f.username?.[0]?.toUpperCase()}</div>
-                                        <div className="friend-info"><div className="friend-name">{f.username}</div><div className="friend-tag">#{f.tag}</div></div>
+                                    <button type="button" key={f.id} className="friend-card" onClick={() => loadFriendProfile(f)}>
+                                        <UserAvatar profile={f} className="friend-avatar" />
+                                        <span className="friend-info"><span className="friend-name">{f.username}</span><span className="friend-tag">#{f.tag}</span></span>
                                         <span className="friend-chevron">{I.back}</span>
-                                    </div>
+                                    </button>
                                 ))}
                             </div>
                         </>
@@ -236,10 +246,10 @@ export default function ProfileTab() {
                 </div>
             )}
 
-            {((profileTab === 'favorites' && favorites.length < favCount) ||
+            {((profileTab === 'favorites' && favoriteLimit < favCount) ||
               (profileTab === 'history' && history.length < histCount) ||
               (profileTab === 'reviews' && reviews.length < revCount)) && (
-                <button className="library-sort-btn profile-more" disabled={loadingMore} onClick={() => loadMore(profileTab)}>
+                <button className="library-sort-btn profile-more" disabled={loadingMore} onClick={() => profileTab === 'favorites' ? setFavoriteLimit(n => n + 30) : loadMore(profileTab)}>
                     {loadingMore ? 'Загрузка…' : 'Показать ещё'}
                 </button>
             )}

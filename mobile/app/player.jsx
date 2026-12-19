@@ -1,15 +1,21 @@
 import { useEffect, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { View, StyleSheet, Pressable, Text, useWindowDimensions, Platform } from 'react-native';
+import { Alert, View, StyleSheet, Pressable, Text, useWindowDimensions, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { WebView } from 'react-native-webview';
+import ExpoPip from 'expo-pip';
 import { theme } from '../theme';
 
-let ExpoPip = null;
-try {
-    ExpoPip = require('expo-pip').default ?? require('expo-pip');
-} catch {}
+function canUsePip() {
+    if (Platform.OS !== 'android' || Platform.Version < 26) return false;
+    try {
+        // expo-pip 2 reports the platform synchronously, even in unlinked builds.
+        return ExpoPip.isAvailable() && typeof ExpoPip.isInPipMode() === 'boolean';
+    } catch {
+        return false;
+    }
+}
 
 const ASPECT_RATIO = 16 / 9;
 
@@ -18,7 +24,7 @@ export default function PlayerScreen() {
     const router = useRouter();
     const insets = useSafeAreaInsets();
     const { width: screenWidth, height: screenHeight } = useWindowDimensions();
-    const [pipAvailable, setPipAvailable] = useState(false);
+    const [pipAvailable, setPipAvailable] = useState(canUsePip);
 
     const maxWidth = screenWidth * 0.95;
     const maxHeight = (screenHeight - 80) * 0.9;
@@ -32,17 +38,12 @@ export default function PlayerScreen() {
         };
     }, []);
 
-    useEffect(() => {
-        if (Platform.OS !== 'android' || !ExpoPip?.isAvailable) return;
-        const p = ExpoPip.isAvailable();
-        if (typeof p?.then === 'function') {
-            p.then(setPipAvailable).catch(() => setPipAvailable(false));
-        }
-    }, []);
-
     const handlePip = () => {
-        if (ExpoPip?.enterPipMode) {
+        try {
             ExpoPip.enterPipMode({ width: 280, height: 158, title: title || 'Видео' });
+        } catch {
+            setPipAvailable(false);
+            Alert.alert('Картинка в картинке недоступна', 'Продолжите просмотр в приложении.');
         }
     };
 
@@ -72,8 +73,8 @@ export default function PlayerScreen() {
                 <Pressable onPress={() => router.back()} style={styles.closeBtn}>
                     <Text style={styles.closeText}>✕ Закрыть</Text>
                 </Pressable>
-                {pipAvailable && Platform.OS === 'android' && (
-                    <Pressable onPress={handlePip} style={styles.pipBtn}>
+                {pipAvailable && (
+                    <Pressable onPress={handlePip} accessibilityLabel="Картинка в картинке" style={styles.pipBtn}>
                         <Text style={styles.pipText}>⊡ PiP</Text>
                     </Pressable>
                 )}

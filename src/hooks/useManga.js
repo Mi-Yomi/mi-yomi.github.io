@@ -1,14 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getCatalog, searchManga, getTitle, getChapters, getChapterPages, getTitleComments, getChapterComments } from '../lib/api/mangalib.js';
+import { getCatalog, searchManga, getTitle, getChapters, getChapterPages } from '../lib/api/mangalib.js';
 import { MANGA_ENABLED } from '../lib/config.js';
 import { MANGA_STATUSES } from '../lib/mangaStatuses.js';
 import { supabase } from '../lib/api/supabase.js';
 
 const FEED_ORDER = { updated: 'last_chapter_at', popular: 'views', new: 'created_at' };
-const PROGRESS_KEY = 'hades_manga_progress';   // last chapter opened per title (continue reading)
-const READ_KEY = 'hades_manga_read';           // { [dir]: { [chapterId]: percent 0-100 } }
-const LIBRARY_KEY = 'hades_manga_library';      // { [dir]: { status, title, cover, ... } }
-const SECONDS_KEY = 'hades_manga_seconds';      // total reading seconds
 const READ_DONE = 90;                           // percent at which a chapter counts as read
 const READER_WINDOW = 5;                        // max chapter sections kept in the reader DOM
 
@@ -17,12 +13,15 @@ const readJSON = (key, fallback) => {
 };
 const writeJSON = (key, val) => { try { localStorage.setItem(key, JSON.stringify(val)); } catch { /* quota */ } };
 
-// Keep the URL hash in sync with the reading session (replaceState only — no new
-// history entries, so back-button behaviour is untouched). Lets a page reload
-// land back in the manga reader instead of the home tab.
-const setMangaHash = (h) => {
-    try { window.history.replaceState(window.history.state, '', h ? `#${h}` : window.location.pathname + window.location.search); } catch { /* ignore */ }
-};
+// Only entering a title or the reader creates a history entry. Moving through
+// adjacent chapters and retrying an existing page update the current entry.
+function setMangaHash(path, view) {
+    const url = path ? '#' + path : location.pathname + location.search;
+    try {
+        if (view && location.hash !== url) history.pushState({ hadesManga: view }, '', url);
+        else history.replaceState(history.state, '', url);
+    } catch { /* Navigation still works when history is unavailable. */ }
+}
 
 /**
  * Manga state (MangaLib). Catalog/search/title/chapters/pages/comments come from the
@@ -30,6 +29,11 @@ const setMangaHash = (h) => {
  * (Читаю/Хочу/Прочитано/Любимое/Брошено) and last-read position live in localStorage.
  */
 export default function useManga(showToast, profile) {
+    const userId = profile?.id;
+    const PROGRESS_KEY = `hades_manga_progress_${userId}`;
+    const READ_KEY = `hades_manga_read_${userId}`;
+    const LIBRARY_KEY = `hades_manga_library_${userId}`;
+    const SECONDS_KEY = `hades_manga_seconds_${userId}`;
     const tg = window.Telegram?.WebApp;
     const syncedRef = useRef('');
 
@@ -38,25 +42,28 @@ export default function useManga(showToast, profile) {
     const [mangaFeedTab, setMangaFeedTab] = useState('updated');
     const [mangaFeedLoading, setMangaFeedLoading] = useState(false);
     const feedCache = useRef({});
+    const feedSeq = useRef(0);
+    const [mangaFeedError, setMangaFeedError] = useState(false);
 
     // Search
     const [mangaQuery, setMangaQuery] = useState('');
     const [mangaResults, setMangaResults] = useState([]);
     const [mangaSearching, setMangaSearching] = useState(false);
-    const searchSeq = useRef(0);
+    const [mangaSearchError, setMangaSearchError] = useState(false);
 
-    // Opened title + chapters + comments
+    // Opened title and chapters
+    const titleSeq = useRef(0);
+    const restoreRef = useRef(null);
     const [mangaTitle, setMangaTitle] = useState(null);
     const [mangaChapters, setMangaChapters] = useState([]);
     const [mangaTitleLoading, setMangaTitleLoading] = useState(false);
-    const [mangaTitleComments, setMangaTitleComments] = useState([]);
-    const [mangaCommentsLoading, setMangaCommentsLoading] = useState(false);
+    const [mangaTitleError, setMangaTitleError] = useState(false);
 
     // Reader (seamless scroll: next chapters are appended as sections while the user reads)
     const [mangaReaderOpen, setMangaReaderOpen] = useState(false);
     const [mangaResumeAt, setMangaResumeAt] = useState(null); // % to scroll to when a session opens
     const [mangaCurrentChapter, setMangaCurrentChapter] = useState(null); // chapter currently in view
-    const [mangaSections, setMangaSections] = useState([]);              // [{ chapter, pages, comments, error }] in reading order
+    const [mangaSections, setMangaSections] = useState([]);              // [{ chapter, pages, error }] in reading order
     const [mangaReaderLoading, setMangaReaderLoading] = useState(false); // first chapter of a session
     const [mangaReaderError, setMangaReaderError] = useState(null);      // first chapter of a session
     const [mangaNextLoading, setMangaNextLoading] = useState(false);     // appending the next chapter
@@ -70,67 +77,91 @@ export default function useManga(showToast, profile) {
     // Persisted progress / library / stats
     const [mangaProgress, setMangaProgress] = useState(() => readJSON(PROGRESS_KEY, {}));
     const [mangaRead, setMangaRead] = useState(() => readJSON(READ_KEY, {}));
-    const [mangaLibrary, setMangaLibrary] = useState(() => readJSON(LIBRARY_KEY, {}));
+    // A removal needs a timestamp too. Otherwise stale device/server copies
+    // restore the old status as soon as the library is merged again.
+    const [libraryRows, setMangaLibrary] = useState(() => readJSON(LIBRARY_KEY, {}));
+    const { mangaLibrary, removed } = useMemo(() => {
+        const mangaLibrary = {}, removed = {};
+        for (const [dir, row] of Object.entries(libraryRows)) {
+            if (row?.status) mangaLibrary[dir] = row;
+            else if (row?.ts) removed[dir] = row.ts;
+        }
+        return { mangaLibrary, removed };
+    }, [libraryRows]);
     const [mangaSeconds, setMangaSeconds] = useState(() => readJSON(SECONDS_KEY, 0));
 
     const loadMangaFeed = useCallback(async (tab = 'updated') => {
+        const seq = ++feedSeq.current;
         setMangaFeedTab(tab);
-        if (feedCache.current[tab]) { setMangaFeed(feedCache.current[tab]); return; }
+        setMangaFeedError(false);
+        if (feedCache.current[tab]) {
+            setMangaFeed(feedCache.current[tab]);
+            setMangaFeedLoading(false);
+            return;
+        }
+        setMangaFeed([]);
         setMangaFeedLoading(true);
         try {
             const list = await getCatalog({ ordering: FEED_ORDER[tab] || FEED_ORDER.updated });
+            if (seq !== feedSeq.current) return;
             feedCache.current[tab] = list;
             setMangaFeed(list);
-        } catch (e) {
-            console.warn('Manga feed error:', e.message);
-            showToast?.('Не удалось загрузить мангу');
+        } catch {
+            if (seq === feedSeq.current) setMangaFeedError(true);
+        } finally {
+            if (seq === feedSeq.current) setMangaFeedLoading(false);
         }
-        setMangaFeedLoading(false);
-    }, [showToast]);
+    }, []);
 
-    // Debounced search
     useEffect(() => {
-        const q = mangaQuery.trim();
-        if (!q) { setMangaResults([]); setMangaSearching(false); return; }
-        setMangaSearching(true);
-        const seq = ++searchSeq.current;
+        const term = mangaQuery.trim();
+        setMangaResults([]);
+        setMangaSearchError(false);
+        setMangaSearching(!!term);
+        if (!term) return;
+        let cancelled = false;
         const t = setTimeout(async () => {
             try {
-                const list = await searchManga(q);
-                if (seq === searchSeq.current) setMangaResults(list);
-            } catch (e) { console.warn('Manga search error:', e.message); }
-            if (seq === searchSeq.current) setMangaSearching(false);
-        }, 400);
-        return () => clearTimeout(t);
+                const list = await searchManga(term);
+                if (!cancelled) setMangaResults(list);
+            } catch {
+                if (!cancelled) setMangaSearchError(true);
+            }
+            if (!cancelled) setMangaSearching(false);
+        }, 350);
+        return () => { cancelled = true; clearTimeout(t); };
     }, [mangaQuery]);
 
-    const openManga = useCallback(async (item) => {
+    const openManga = useCallback(async (item, { restore = false } = {}) => {
         if (!item?.dir) return;
-        setMangaTitle({ ...item, _loading: true });
+        const seq = ++titleSeq.current;
+        setMangaTitle(item);
         setMangaChapters([]);
-        setMangaTitleComments([]);
+        setMangaTitleError(false);
         setMangaTitleLoading(true);
-        setMangaHash(`manga/${item.dir}`);
+        if (!restore && restoreRef.current?.dir !== item.dir) setMangaHash(`manga/${item.dir}`, 'title');
         tg?.HapticFeedback?.impactOccurred?.('light');
-        try {
-            const title = await getTitle(item.dir);
-            const resolved = title || item;
-            setMangaTitle(resolved);
-            const chs = await getChapters(resolved.dir);
-            setMangaChapters(chs);
-            // Comments for the title (best-effort)
-            if (resolved.id) {
-                setMangaCommentsLoading(true);
-                getTitleComments(resolved.id).then((c) => setMangaTitleComments(c)).finally(() => setMangaCommentsLoading(false));
-            }
-        } catch (e) {
-            console.warn('Manga title error:', e.message);
-            showToast?.('Не удалось открыть тайтл');
-        }
+        const [title, chapters] = await Promise.allSettled([getTitle(item.dir), getChapters(item.dir)]);
+        if (seq !== titleSeq.current) return;
+        const resolved = title.value || item;
+        setMangaTitle(resolved);
+        if (chapters.status === 'fulfilled') setMangaChapters(chapters.value);
+        else setMangaTitleError(true);
         setMangaTitleLoading(false);
-    }, [showToast, tg]);
+    }, [tg]);
 
-    const closeManga = useCallback(() => { setMangaTitle(null); setMangaChapters([]); setMangaTitleComments([]); setMangaHash(null); }, []);
+    const closeManga = useCallback(({ restore = false } = {}) => {
+        if (!restore && history.state?.hadesManga === 'title') {
+            history.back();
+            return;
+        }
+        titleSeq.current++;
+        restoreRef.current = null;
+        setMangaTitle(null);
+        setMangaChapters([]);
+        setMangaTitleLoading(false);
+        if (!restore) setMangaHash(null);
+    }, []);
 
     // --- Reading progress (per chapter %) ---
     const markChapterProgress = useCallback((dir, chapterId, percent) => {
@@ -143,12 +174,12 @@ export default function useManga(showToast, profile) {
             writeJSON(READ_KEY, next);
             return next;
         });
-    }, []);
+    }, [READ_KEY]);
 
     const addReadingTime = useCallback((seconds) => {
         if (!seconds || seconds <= 0) return;
         setMangaSeconds((prev) => { const next = prev + Math.round(seconds); writeJSON(SECONDS_KEY, next); return next; });
-    }, []);
+    }, [SECONDS_KEY]);
 
     // Exact resume position: a NON-monotonic "last viewed spot" on the continue
     // pointer. markChapterProgress is a monotonic max (right for "прочитано"),
@@ -160,31 +191,29 @@ export default function useManga(showToast, profile) {
             if (!cur || cur.chapterId !== chapterId) return prev;
             const p = Math.max(0, Math.min(100, Math.round(percent)));
             if (cur.pct === p) return prev;
-            const next = { ...prev, [dir]: { ...cur, pct: p } };
+            const next = { ...prev, [dir]: { ...cur, pct: p, ts: Date.now() } };
             writeJSON(PROGRESS_KEY, next);
             return next;
         });
-    }, []);
+    }, [PROGRESS_KEY]);
 
     // --- Library statuses ---
     const getMangaStatus = useCallback((dir) => mangaLibrary[dir]?.status || null, [mangaLibrary]);
 
     const setMangaStatus = useCallback((item, status) => {
         if (!item?.dir) return;
-        setMangaLibrary((prev) => {
-            const next = { ...prev };
-            if (!status || prev[item.dir]?.status === status) {
-                delete next[item.dir];
-                showToast?.('Убрано из библиотеки');
-            } else {
-                next[item.dir] = { status, dir: item.dir, title: item.title, cover: item.cover, type: item.type, rating: item.rating, ts: Date.now() };
-                showToast?.(MANGA_STATUSES.find((s) => s.id === status)?.label || 'Сохранено');
-            }
+        const remove = !status || getMangaStatus(item.dir) === status;
+        const row = remove ? { ts: Date.now() } : {
+            status, dir: item.dir, title: item.title, cover: item.cover, type: item.type, rating: item.rating, ts: Date.now(),
+        };
+        setMangaLibrary(prev => {
+            const next = { ...prev, [item.dir]: row };
             writeJSON(LIBRARY_KEY, next);
             return next;
         });
+        showToast?.(remove ? 'Убрано из библиотеки' : MANGA_STATUSES.find(s => s.id === status)?.label || 'Сохранено');
         tg?.HapticFeedback?.impactOccurred?.('light');
-    }, [showToast, tg]);
+    }, [LIBRARY_KEY, getMangaStatus, showToast, tg]);
 
     // Bookkeeping shared by "chapter opened" and "chapter scrolled into view":
     // continue-reading pointer, auto-add to "Читаю", initial 1% progress.
@@ -199,24 +228,15 @@ export default function useManga(showToast, profile) {
             return next;
         });
         setMangaLibrary((prev) => {
-            if (prev[dir]) return prev;
+            if (prev[dir]?.status) return prev;
             const next = { ...prev, [dir]: { status: 'reading', dir, title: title.title, cover: title.cover, type: title.type, rating: title.rating, ts: Date.now() } };
             writeJSON(LIBRARY_KEY, next);
             return next;
         });
         markChapterProgress(dir, chapter.id, 1);
-    }, [markChapterProgress]);
+    }, [markChapterProgress, PROGRESS_KEY, LIBRARY_KEY]);
 
-    // Chapter comments are fetched per section (best-effort) and patched in.
-    const loadSectionComments = useCallback((chapter, seq) => {
-        if (!chapter?.cid) return;
-        getChapterComments(chapter.cid).then((c) => {
-            if (seq !== readerSeqRef.current || !c.length) return;
-            setMangaSections((prev) => prev.map((s) => (s.chapter.id === chapter.id ? { ...s, comments: c } : s)));
-        });
-    }, []);
-
-    const openChapter = useCallback(async (chapter) => {
+    const openChapter = useCallback(async (chapter, { restore = false } = {}) => {
         if (!chapter) return;
         const seq = ++readerSeqRef.current;
         nextBusyRef.current = false;
@@ -239,7 +259,7 @@ export default function useManga(showToast, profile) {
                 ? pointer.pct
                 : (dir ? mangaRead[dir]?.[chapter.id] : null);
             setMangaResumeAt(pos != null && pos >= 2 && pos <= 97 ? pos : null);
-            if (dir) setMangaHash(`manga/${dir}/${chapter.volume}/${chapter.number}`);
+            if (dir && !restore) setMangaHash(`manga/${dir}/${chapter.volume}/${chapter.number}`, !mangaReaderOpen && 'reader');
         }
         try {
             const { pages, paid } = await getChapterPages(title?.dir, chapter.volume, chapter.number);
@@ -247,16 +267,15 @@ export default function useManga(showToast, profile) {
             if (paid) { setMangaReaderError('paid'); }
             else if (!pages.length) { setMangaReaderError('empty'); }
             else {
-                setMangaSections([{ chapter, pages, comments: [], error: null }]);
+                setMangaSections([{ chapter, pages, error: null }]);
                 recordChapterOpened(title, chapter);
-                loadSectionComments(chapter, seq);
             }
         } catch (e) {
             console.warn('Manga pages error:', e.message);
             if (seq === readerSeqRef.current) setMangaReaderError('error');
         }
         if (seq === readerSeqRef.current) setMangaReaderLoading(false);
-    }, [mangaTitle, mangaProgress, mangaRead, tg, recordChapterOpened, loadSectionComments]);
+    }, [mangaTitle, mangaProgress, mangaRead, mangaReaderOpen, tg, recordChapterOpened]);
 
     // Seamless scroll: append the next chapter (reading order) below the last loaded section.
     // Paid/empty chapters become inline note-sections so the flow can continue past them;
@@ -278,19 +297,18 @@ export default function useManga(showToast, profile) {
             const error = paid ? 'paid' : (!pages.length ? 'empty' : null);
             setMangaSections((prev) => {
                 if (prev.some((s) => s.chapter.id === next.id)) return prev;
-                const appended = [...prev, { chapter: next, pages: error ? [] : pages, comments: [], error }];
+                const appended = [...prev, { chapter: next, pages: error ? [] : pages, error }];
                 // Keep the DOM light on long sessions: only the last READER_WINDOW
                 // chapters stay mounted; the reader compensates scrollTop for the
                 // height of sections dropped from the head.
                 return appended.length > READER_WINDOW ? appended.slice(appended.length - READER_WINDOW) : appended;
             });
-            if (!error) loadSectionComments(next, seq);
         } catch (e) {
             console.warn('Manga next chapter error:', e.message);
             if (seq === readerSeqRef.current) setMangaNextError(true);
         }
         if (seq === readerSeqRef.current) { setMangaNextLoading(false); nextBusyRef.current = false; }
-    }, [mangaChapters, mangaTitle, loadSectionComments]);
+    }, [mangaChapters, mangaTitle]);
 
     // Called by the reader when the user scrolls across a chapter boundary.
     const noteChapterInView = useCallback((chapter) => {
@@ -300,7 +318,11 @@ export default function useManga(showToast, profile) {
         if (mangaTitle?.dir) setMangaHash(`manga/${mangaTitle.dir}/${chapter.volume}/${chapter.number}`);
     }, [mangaTitle, recordChapterOpened]);
 
-    const closeReader = useCallback(() => {
+    const closeReader = useCallback(({ restore = false } = {}) => {
+        if (!restore && history.state?.hadesManga === 'reader') {
+            history.back();
+            return;
+        }
         readerSeqRef.current++;
         nextBusyRef.current = false;
         setMangaReaderOpen(false);
@@ -308,22 +330,39 @@ export default function useManga(showToast, profile) {
         setMangaCurrentChapter(null);
         setMangaNextLoading(false);
         setMangaNextError(false);
-        setMangaHash(mangaTitle?.dir ? `manga/${mangaTitle.dir}` : null);
+        if (!restore) setMangaHash(mangaTitle?.dir ? `manga/${mangaTitle.dir}` : null);
     }, [mangaTitle]);
 
-    // Reload restore: a deep link #manga/{dir}/{vol}/{num} requests a chapter to
-    // be reopened once the title's chapter list arrives (set at boot).
-    const restoreRef = useRef(null);
-    const requestReaderRestore = useCallback((dir, volume, number) => {
-        restoreRef.current = { dir, volume: String(volume), number: String(number) };
-    }, []);
+    // Restore immediately when possible. Otherwise wait for this title's chapters.
+    const restoreManga = useCallback(() => {
+        const [kind, dir, volume, number] = location.hash.slice(1).split('/');
+        const restoring = { restore: true };
+        restoreRef.current = null;
+        if (mangaReaderOpen) closeReader(restoring);
+        if (kind !== 'manga' || !dir) {
+            if (mangaTitle) closeManga(restoring);
+            return;
+        }
+        const sameTitle = mangaTitle?.dir === dir;
+        if (volume && number) {
+            const chapter = sameTitle && mangaChapters.find(c => String(c.volume) === volume && String(c.number) === number);
+            if (chapter) openChapter(chapter, restoring);
+            else restoreRef.current = { dir, volume, number };
+        }
+        if (!sameTitle || restoreRef.current) openManga({ dir }, restoring);
+    }, [mangaReaderOpen, closeReader, mangaTitle, closeManga, mangaChapters, openChapter, openManga]);
     useEffect(() => {
         const r = restoreRef.current;
-        if (!r || mangaTitle?.dir !== r.dir || !mangaChapters.length) return;
+        if (!r || mangaTitle?.dir !== r.dir || mangaTitleLoading || mangaTitleError) return;
         restoreRef.current = null;
         const ch = mangaChapters.find((c) => String(c.volume) === r.volume && String(c.number) === r.number);
-        if (ch) openChapter(ch);
-    }, [mangaTitle, mangaChapters, openChapter]);
+        if (ch) openChapter(ch, { restore: true });
+        else {
+            if (history.state?.hadesManga === 'reader') history.back();
+            else setMangaHash(`manga/${r.dir}`);
+            showToast?.('Глава недоступна. Открыт список глав.');
+        }
+    }, [mangaTitle, mangaChapters, mangaTitleLoading, mangaTitleError, openChapter, showToast]);
 
     // Chapters are newest-first. Adjacent navigation: -1 = newer, +1 = older.
     const goAdjacentChapter = useCallback((dir) => {
@@ -351,7 +390,6 @@ export default function useManga(showToast, profile) {
     // the server copy with its empty localStorage.
     const lastHydrateRef = useRef(0);
     const pushedStateRef = useRef('');
-    const userId = profile?.id;
     const initialState = profile?.manga_state;
     const initialReading = profile?.manga_reading;
     const [hydratedId, setHydratedId] = useState(null);
@@ -367,7 +405,7 @@ export default function useManga(showToast, profile) {
             // Do not write unchanged progress back on every page load.
             pushedStateRef.current = JSON.stringify({
                 read: remote?.read || {}, progress: remote?.progress || {},
-                library: remote?.library || {}, seconds: remote?.seconds || 0,
+                library: remote?.library || {}, removed: remote?.removed || {}, seconds: remote?.seconds || 0,
             });
             if (remote) {
                 setMangaRead((local) => {
@@ -394,6 +432,9 @@ export default function useManga(showToast, profile) {
                         const r = remote.library[dir];
                         if (r && (!next[dir] || (r.ts || 0) > (next[dir].ts || 0))) next[dir] = r;
                     }
+                    for (const [dir, ts] of Object.entries(remote.removed || {})) {
+                        if (ts >= (next[dir]?.ts || 0)) next[dir] = { ts };
+                    }
                     writeJSON(LIBRARY_KEY, next);
                     return next;
                 });
@@ -418,39 +459,38 @@ export default function useManga(showToast, profile) {
         };
         document.addEventListener('visibilitychange', onVis);
         return () => { cancelled = true; document.removeEventListener('visibilitychange', onVis); };
-    }, [userId, initialState, initialReading]);
+    }, [userId, initialState, initialReading, LIBRARY_KEY, PROGRESS_KEY, READ_KEY, SECONDS_KEY]);
 
+    // Update private progress and the compact list visible to friends together.
+    // A transient failure gets one retry. A new local edit supersedes that retry.
     useEffect(() => {
-        if (!userId || hydratedId !== userId) return undefined;
-        const json = JSON.stringify({ read: mangaRead, progress: mangaProgress, library: mangaLibrary, seconds: mangaSeconds });
-        if (json === pushedStateRef.current) return undefined;
-        const t = setTimeout(async () => {
-            try {
-                await supabase.from('profiles')
-                    .update({ manga_state: { v: 1, ts: Date.now(), read: mangaRead, progress: mangaProgress, library: mangaLibrary, seconds: mangaSeconds } })
-                    .eq('id', userId).select('id');
-                pushedStateRef.current = json;
-            } catch (e) { console.warn('Manga state sync failed:', e.message); }
-        }, 2000);
-        return () => clearTimeout(t);
-    }, [mangaRead, mangaProgress, mangaLibrary, mangaSeconds, hydratedId, userId]);
-
-    // Sync the manga library (with last-read chapter) to the user's profile so
-    // friends can see what they're reading. Debounced; no-op without a real session.
-    useEffect(() => {
-        if (!userId || hydratedId !== userId) return undefined;
+        if (!userId || hydratedId !== userId) return;
+        const snapshot = { read: mangaRead, progress: mangaProgress, library: mangaLibrary, removed, seconds: mangaSeconds };
         const reading = Object.values(mangaLibrary)
-            .map((e) => ({ dir: e.dir, title: e.title, cover: e.cover, status: e.status, type: e.type, rating: e.rating, chapter: mangaProgress[e.dir]?.chapter ?? null, ts: e.ts }))
+            .map(e => ({ dir: e.dir, title: e.title, cover: e.cover, status: e.status, type: e.type, rating: e.rating, chapter: mangaProgress[e.dir]?.chapter ?? null, ts: e.ts }))
             .sort((a, b) => (b.ts || 0) - (a.ts || 0))
             .slice(0, 60);
-        const json = JSON.stringify(reading);
-        if (json === syncedRef.current) return undefined;
-        const t = setTimeout(async () => {
-            try { await supabase.from('profiles').update({ manga_reading: reading }).eq('id', userId).select('id'); syncedRef.current = json; }
-            catch (e) { console.warn('Manga sync failed:', e.message); }
-        }, 1500);
-        return () => clearTimeout(t);
-    }, [mangaLibrary, mangaProgress, hydratedId, userId]);
+        const stateJson = JSON.stringify(snapshot);
+        const readingJson = JSON.stringify(reading);
+        if (stateJson === pushedStateRef.current && readingJson === syncedRef.current) return;
+        let cancelled = false;
+        const sync = async (retry = true) => {
+            const patch = {};
+            if (stateJson !== pushedStateRef.current) patch.manga_state = { v: 1, ts: Date.now(), ...snapshot };
+            if (readingJson !== syncedRef.current) patch.manga_reading = reading;
+            if (!Object.keys(patch).length) return;
+            const { data, error } = await supabase.from('profiles').update(patch)
+                .eq('id', userId).select('id').single();
+            if (cancelled) return;
+            if (!error && data?.id === userId) {
+                pushedStateRef.current = stateJson;
+                syncedRef.current = readingJson;
+            } else if (retry) timer = setTimeout(() => sync(false), 2000);
+            else showToast?.('Не удалось синхронизировать мангу');
+        };
+        let timer = setTimeout(sync, 950);
+        return () => { cancelled = true; clearTimeout(timer); };
+    }, [mangaRead, mangaProgress, mangaLibrary, removed, mangaSeconds, hydratedId, userId, showToast]);
 
     const mangaLibraryByStatus = useMemo(() => {
         const map = {};
@@ -466,10 +506,10 @@ export default function useManga(showToast, profile) {
         mangaFeed, mangaFeedTab, mangaFeedLoading, loadMangaFeed,
         mangaQuery, setMangaQuery, mangaResults, mangaSearching,
         mangaTitle, mangaChapters, mangaTitleLoading, openManga, closeManga,
-        mangaTitleComments, mangaCommentsLoading,
+        mangaTitleError, mangaFeedError, mangaSearchError,
         mangaReaderOpen, mangaCurrentChapter, mangaSections, mangaReaderLoading, mangaReaderError,
         mangaNextLoading, mangaNextError, mangaReaderSession, mangaResumeAt,
-        openChapter, closeReader, goAdjacentChapter, loadNextChapter, noteChapterInView, requestReaderRestore,
+        openChapter, closeReader, goAdjacentChapter, loadNextChapter, noteChapterInView, restoreManga,
         mangaProgress, mangaRead, markChapterProgress, markReadingPosition, addReadingTime,
         mangaLibrary, getMangaStatus, setMangaStatus, mangaLibraryByStatus,
         mangaChaptersRead, mangaReadMinutes, mangaSeconds,

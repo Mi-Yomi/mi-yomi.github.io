@@ -16,7 +16,7 @@ import { HOME_GENRES } from '../../lib/utils';
 export default function HomeScreen() {
     const router = useRouter();
     const insets = useSafeAreaInsets();
-    const { trending, popular, topRated, favorites, history, watchlist, upcoming, forYou, curatedLists, dataLoading, toggleWatchlist } = useData();
+    const { trending, popular, topRated, history, watchlist, upcoming, forYou, curatedLists, dataLoading, toggleWatchlist } = useData();
     const { friendsActivity } = useSocial();
     const [homeGenre, setHomeGenre] = useState('all');
     const [randomSpinning, setRandomSpinning] = useState(false);
@@ -65,13 +65,13 @@ export default function HomeScreen() {
                     <Text style={styles.sectionTitle}>▶️ Продолжить</Text>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
                         {history.slice(0, 10).map(h => (
-                            <ContinueCard key={h.item_id} item={{ ...h, id: h.item_id }} />
+                            <ContinueCard key={h.media_type + ':' + h.item_id} item={{ ...h, id: h.item_id }} />
                         ))}
                     </ScrollView>
                 </View>
             )}
 
-            <Pressable onPress={openRandomMovie} style={[styles.randomBtn, randomSpinning && styles.randomSpinning]}>
+            <Pressable disabled={randomSpinning} onPress={openRandomMovie} style={[styles.randomBtn, randomSpinning && styles.randomSpinning]}>
                 <Text style={styles.randomIcon}>🎲</Text>
                 <Text style={styles.randomText}>Случайный фильм</Text>
             </Pressable>
@@ -87,7 +87,7 @@ export default function HomeScreen() {
                     <Text style={styles.sectionTitle}>🏆 {cl.title} <Text style={styles.curatedBadge}>ПОДБОРКА</Text></Text>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
                         {(cl.items || []).map(item => (
-                            <MediaCard key={item.id} item={item} width={140} />
+                            <MediaCard key={(item.media_type || 'movie') + ':' + item.id} item={item} width={140} />
                         ))}
                     </ScrollView>
                 </View>

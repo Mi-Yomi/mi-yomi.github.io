@@ -2,6 +2,7 @@ import { memo } from 'react';
 import { View, Text, ScrollView, Pressable, StyleSheet } from 'react-native';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
+import { sameTitle } from '../../lib/utils';
 import { IMG } from '../../lib/config';
 import { theme } from '../../theme';
 
@@ -16,7 +17,7 @@ const UpcomingSection = memo(function UpcomingSection({ upcoming, watchlist, tog
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
                 {upcoming.map(m => {
                     const daysUntil = Math.ceil((new Date(m.release_date) - new Date()) / (1000 * 60 * 60 * 24));
-                    const inWatchlist = watchlist?.some(w => w.item_id === String(m.id));
+                    const inWatchlist = watchlist?.some(w => sameTitle(w, m.id));
                     return (
                         <Pressable key={m.id} onPress={() => router.push(`/details/movie/${m.id}`)} style={styles.card}>
                             {m.poster_path ? (

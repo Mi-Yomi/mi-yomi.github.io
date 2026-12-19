@@ -1,5 +1,17 @@
-export default function MangaComments({ comments, loading, emptyText = 'Комментариев пока нет' }) {
-    if (loading) return <div className="manga-comments-loading">Загрузка комментариев…</div>;
+import { useEffect, useState } from 'react';
+import { getChapterComments, getTitleComments } from '../../lib/api/mangalib.js';
+
+export default function MangaComments({ mangaId, chapterId, emptyText = 'Комментариев пока нет' }) {
+    const [comments, setComments] = useState(null);
+    useEffect(() => {
+        let active = true;
+        setComments(null);
+        const result = chapterId ? getChapterComments(chapterId) : getTitleComments(mangaId);
+        result.then(rows => { if (active) setComments(rows); });
+        return () => { active = false; };
+    }, [mangaId, chapterId]);
+
+    if (!comments) return <div className="manga-comments-loading" role="status">Загрузка комментариев…</div>;
     if (!comments?.length) return <div className="manga-comments-empty">{emptyText}</div>;
     return (
         <div className="manga-comments">

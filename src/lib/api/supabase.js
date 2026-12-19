@@ -3,22 +3,38 @@ import { FIREBASE_CONFIG, FIREBASE_ENABLED, HADES_API_URL } from '../config.js';
 const TOKEN_KEY = 'hades_local_api_token';
 const listeners = new Set();
 
-function token() { return localStorage.getItem(TOKEN_KEY) || ''; }
-function setToken(value) {
-    if (value) localStorage.setItem(TOKEN_KEY, value);
-    else localStorage.removeItem(TOKEN_KEY);
+// Storage can be disabled, or full in a private tab. Keep that session in
+// memory only and never revive a previous account after a failed write.
+let temporaryToken = null;
+function token() {
+    if (temporaryToken !== null) return temporaryToken;
+    try { return localStorage.getItem(TOKEN_KEY) || ''; }
+    catch { return ''; }
 }
+export const hasSavedSession = () => Boolean(token());
+export const isTemporarySession = () => Boolean(temporaryToken);
+
+function setToken(value) {
+    try {
+        if (value) localStorage.setItem(TOKEN_KEY, value);
+        else localStorage.removeItem(TOKEN_KEY);
+        temporaryToken = null;
+    } catch {
+        temporaryToken = value;
+        try { localStorage.removeItem(TOKEN_KEY); } catch { /* storage unavailable */ }
+    }
+}
+
 function consumeOAuthTokenFromUrl() {
     const url = new URL(window.location.href);
-    const oauthToken = url.searchParams.get('auth_token') || url.hash.match(/(?:^|[&#])auth_token=([^&]+)/)?.[1];
-    if (!oauthToken) return '';
-    const decoded = decodeURIComponent(oauthToken);
-    setToken(decoded);
+    const fragment = new URLSearchParams(url.hash.slice(1));
+    if (!url.searchParams.has('auth_token') && !fragment.has('auth_token')) return;
+    const oauthToken = url.searchParams.get('auth_token') || fragment.get('auth_token');
     url.searchParams.delete('auth_token');
     url.searchParams.delete('auth_error');
-    if (url.hash.includes('auth_token=')) url.hash = '';
+    if (fragment.has('auth_token')) url.hash = '';
     window.history.replaceState({}, document.title, `${url.pathname}${url.search}${url.hash}`);
-    return decoded;
+    if (oauthToken) setToken(oauthToken);
 }
 
 async function request(path, body = {}) {
@@ -27,27 +43,81 @@ async function request(path, body = {}) {
     if (t) headers.Authorization = `Bearer ${t}`;
     const image = body.table === 'profiles' && ['avatar_url', 'cover_url'].includes(body.select);
     const startup = path === '/auth/session' || path.startsWith('/auth/telegram') || (body.table === 'profiles' && ['select', 'insert'].includes(body.action));
-    const controller = startup ? new AbortController() : null;
-    const timer = controller && setTimeout(() => controller.abort(), image ? 30000 : 8000);
+    const controller = new AbortController();
+    const timeout = image || (body.table === 'profiles' && body.action === 'update') ? 30000 : startup ? 8000 : 15000;
+    const timer = setTimeout(() => controller.abort(), timeout);
     try {
         const res = await fetch(`${HADES_API_URL}${path}`, {
             method: 'POST',
             headers,
             body: JSON.stringify(body),
             priority: image ? 'low' : 'auto',
-            signal: controller?.signal,
+            keepalive: body.table === 'watch_progress' && body.action === 'upsert',
+            signal: controller.signal,
         });
         const json = await res.json().catch(() => null);
+        if (path !== '/auth/signout' && token() !== t) {
+            return { data: null, error: { message: 'Сеанс изменился', status: 409 }, count: null };
+        }
         if (!res.ok || !json) return { data: null, error: { message: json?.error || `HTTP ${res.status}`, status: res.status }, count: null };
         return { data: json.data ?? json, error: null, count: json.count ?? null };
+    } catch {
+        const message = controller.signal.aborted ? 'Сервер не ответил вовремя' : 'Ошибка соединения с HADES';
+        return { data: null, error: { message, status: 0 }, count: null };
     } finally {
         clearTimeout(timer);
     }
 }
 
+// Only the first burst of list reads after authentication is grouped. Keep
+// profile artwork, mutations and subsequent interactions independent.
+let startupReads = null;
+
+async function flushReads(group) {
+    group.sent = true;
+    if (group.owner !== token()) {
+        if (startupReads === group) startupReads = null;
+        for (const q of group.reads) q.resolve({ error: { status: 409, message: 'Сеанс изменился' } });
+        return;
+    }
+    const reads = group.reads;
+    const res = await request('/query', { action: 'read_many', queries: reads.map(q => q.payload) });
+    if (startupReads === group) startupReads = null;
+    if (res.error?.status === 400 || res.error?.status >= 500) {
+        // A rollback or one invalid query must not disable every independent list.
+        for (const q of reads) q.resolve(request('/query', q.payload));
+        return;
+    }
+    reads.forEach(({ payload, resolve }, i) => {
+        const part = res.data?.[i];
+        if (res.error) resolve(res);
+        // An early edit can finish before this initial snapshot arrives.
+        else if (group.changed.has(payload.table)) resolve(request('/query', payload));
+        else if (Array.isArray(part?.data)) resolve(part);
+        else resolve({ error: { status: part?.status || 0, message: part?.error || 'Не удалось загрузить список' } });
+    });
+}
+
+async function query(payload) {
+    const group = startupReads;
+    if (group && payload.action !== 'select') {
+        const result = await request('/query', payload);
+        if (!result.error) group.changed.add(payload.table);
+        return result;
+    }
+    if (!group || group.sent || payload.table === 'profiles' || group.reads.length >= 12) {
+        return request('/query', payload);
+    }
+    return new Promise(resolve => {
+        if (!group.reads.length) setTimeout(() => flushReads(group), 0);
+        group.reads.push({ payload, resolve });
+    });
+}
+
 function normalizeSession(payload) {
     const session = payload?.session || null;
     if (session?.access_token) setToken(session.access_token);
+    startupReads = session?.batch_reads ? { owner: token(), reads: [], changed: new Set() } : null;
     return session;
 }
 
@@ -129,7 +199,7 @@ class QueryBuilder {
             head: this.headMode,
             onConflict: this.onConflictValue,
         };
-        const res = await request('/query', payload);
+        const res = await query(payload);
         if (res.error) return res;
         let data = res.data;
         if (data && !Array.isArray(data) && Array.isArray(data.data)) data = data.data;
@@ -190,13 +260,20 @@ export const supabase = {
         },
         onAuthStateChange(callback) {
             listeners.add(callback);
-            return { data: { subscription: { unsubscribe: () => listeners.delete(callback) } } };
+            const onStorage = e => {
+                if (e.key === TOKEN_KEY || e.key === null) window.location.reload();
+            };
+            window.addEventListener('storage', onStorage);
+            return { data: { subscription: { unsubscribe() {
+                listeners.delete(callback);
+                window.removeEventListener('storage', onStorage);
+            } } } };
         },
         async signOut() {
-            await request('/auth/signout', {});
+            const pending = request('/auth/signout');
             setToken('');
             listeners.forEach(fn => fn('SIGNED_OUT', null));
-            return { error: null };
+            return pending;
         },
         async signInWithOAuth({ provider } = {}) {
             if (provider !== 'google') return { data: null, error: { message: 'Поддерживается только Google login.' } };
@@ -208,16 +285,4 @@ export const supabase = {
         },
     },
     from(table) { return new QueryBuilder(table); },
-    storage: {
-        from() {
-            return {
-                async upload() { return { data: null, error: { message: 'Storage is not enabled; using base64 fallback.' } }; },
-                getPublicUrl(path) { return { data: { publicUrl: path } }; },
-            };
-        },
-    },
-    channel() {
-        return { on() { return this; }, subscribe() { return this; } };
-    },
-    removeChannel() {},
 };

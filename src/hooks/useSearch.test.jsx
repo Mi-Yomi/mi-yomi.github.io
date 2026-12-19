@@ -91,3 +91,30 @@ it('keeps search history separate between accounts', () => {
     expect(result.current.searchHistory).toEqual(['second']);
     expect(localStorage.getItem('hades_search_history_u2')).toBe('["second"]');
 });
+
+it('renders the first category before the second settles and keeps its position', async () => {
+    let finish;
+    api.mockResolvedValueOnce({ results: [{ id: 17 }] })
+        .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { result } = renderHook(() => useSearch('u1'));
+    act(() => { result.current.setSearchOpen(true); result.current.setQuery('Дюна'); });
+    await tick(225);
+    expect(result.current.searchResults).toEqual({ movie: [{ id: 17, media_type: 'movie' }] });
+    act(() => result.current.setSearchFilters({ rating: '8' }));
+    expect(result.current.searchResults.tv).toBeUndefined();
+    await act(async () => finish({ results: [{ id: 21, vote_average: 9 }] }));
+    expect(Object.keys(result.current.searchResults)).toEqual(['movie', 'tv']);
+    expect(result.current.searchResults.tv[0].id).toBe(21);
+});
+
+it('discards an unfinished category on close, without showing a stale result', async () => {
+    let finish;
+    api.mockResolvedValueOnce({ results: [] }).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { result } = renderHook(() => useSearch('u1'));
+    act(() => { result.current.setSearchOpen(true); result.current.setQuery('Кино'); });
+    await tick();
+    act(() => result.current.setSearchOpen(false));
+    await act(async () => finish({ results: [{ id: 55 }] }));
+    expect(result.current.searchResults).toBeNull();
+    expect(result.current.searchHistory).toEqual([]);
+});

@@ -1,5 +1,6 @@
+import { animeSlides } from '../../lib/discovery';
 import { useState, useMemo } from 'react';
-import { View, Text, ScrollView, Pressable, StyleSheet } from 'react-native';
+import { Text, ScrollView, Pressable, StyleSheet } from 'react-native';
 import Animated, { FadeIn, FadeInUp } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
@@ -36,8 +37,7 @@ export default function AnimeScreen() {
     const { animeMovies, animeSeries, dataLoading } = useData();
     const [animeGenre, setAnimeGenre] = useState('all');
 
-    const animeHeroItems = useMemo(
-        () => [...(animeSeries || []), ...(animeMovies || [])].filter(a => a.backdrop_path).slice(0, 5),
+    const animeHeroItems = useMemo(() => animeSlides(animeSeries, animeMovies),
         [animeSeries, animeMovies]
     );
 
@@ -69,8 +69,7 @@ export default function AnimeScreen() {
                     items={animeHeroItems}
                     badgePrefix="Аниме"
                     badgeIcon="🎌"
-                    defaultType="tv"
-                />
+                    />
             </Animated.View>
 
             <Animated.View entering={FadeIn.duration(350).delay(150)} style={styles.genreWrap}>

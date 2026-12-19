@@ -1,3 +1,4 @@
+import { scrollBehavior } from '../../lib/utils.js';
 import { useRef, useState, useCallback, useEffect, useLayoutEffect } from 'react';
 
 /**
@@ -45,7 +46,7 @@ export default function ScrollRow({ children, className = '' }) {
     const page = (dir) => {
         const el = ref.current;
         if (!el) return;
-        el.scrollBy({ left: dir * Math.max(280, el.clientWidth * 0.8), behavior: 'smooth' });
+        el.scrollBy({ left: dir * Math.max(280, el.clientWidth * 0.8), behavior: scrollBehavior() });
     };
 
     return (

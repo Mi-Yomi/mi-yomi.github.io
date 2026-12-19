@@ -4,7 +4,6 @@
 }
 .catalog-search h1 { font-size: 22px; letter-spacing: -.035em; }
 .catalog-search h2 { font-size: 18px; letter-spacing: -.025em; }
-.catalog-search-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .catalog-search > section { margin-top: 24px; min-width: 0; }
 .catalog-search-bar, .catalog-search-heading {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;

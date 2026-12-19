@@ -7,7 +7,7 @@ import { anixartFindRelease, anixartRelease, anixartTypes, anixartSources, anixa
  * shown just above the player, plus the Anixart rating. Picking any of them feeds the
  * chosen episode URL to the shared iframe via onPlay().
  */
-export default function AnixartPanel({ media, onPlay }) {
+export default function AnixartPanel({ media, onPlay, episode = 1 }) {
     const [status, setStatus] = useState('searching'); // searching | ready | notfound
     const [seasons, setSeasons] = useState([]);         // [{ id, label }] from related_releases
     const [activeReleaseId, setActiveReleaseId] = useState(null);
@@ -19,33 +19,49 @@ export default function AnixartPanel({ media, onPlay }) {
     const [epLoading, setEpLoading] = useState(false);
     const onPlayRef = useRef(onPlay);
     onPlayRef.current = onPlay;
-    const reqRef = useRef(0);
+    const episodeRef = useRef(episode);
+    const episodeRequest = useRef(0);
 
-    const loadType = useCallback(async (releaseId, tId, autoplay) => {
+    const cancelEpisodes = useCallback(() => { episodeRequest.current++; }, []);
+    const loadType = useCallback(async (releaseId, tId, manual) => {
+        const request = ++episodeRequest.current;
         setTypeId(tId);
         setEpLoading(true);
-        const srcs = await anixartSources(releaseId, tId);
-        // prefer a non-Kodik balancer when the voiceover offers one (Kodik is flaky)
-        const src = srcs.find(s => !/kodik/i.test(s.name)) || srcs[0];
-        if (!src) { setEpisodes([]); setEpLoading(false); return; }
-        const eps = await anixartEpisodes(releaseId, tId, src.id);
-        setEpisodes(eps);
+        setEpisodes([]);
+        setActiveEp(null);
+        onPlayRef.current(null);
+        const sources = await anixartSources(releaseId, tId);
+        if (request !== episodeRequest.current) return;
+        const preferred = sources.find(s => !/kodik/i.test(s.name));
+        const ordered = preferred ? [preferred, ...sources.filter(s => s !== preferred)] : sources;
+        for (const source of ordered) {
+            const eps = await anixartEpisodes(releaseId, tId, source.id);
+            if (request !== episodeRequest.current) return;
+            const usable = eps.filter(ep => ep.url);
+            if (!usable.length) continue;
+            const ep = usable.find(e => Number(e.position) === Number(episodeRef.current)) || usable[0];
+            episodeRef.current = ep.position;
+            setEpisodes(usable);
+            setEpLoading(false);
+            setActiveEp(ep.position);
+            onPlayRef.current(ep.url, ep.position, manual);
+            return;
+        }
         setEpLoading(false);
-        if (autoplay && eps[0]) { setActiveEp(eps[0].position); onPlayRef.current(eps[0].url); }
+        onPlayRef.current(false);
     }, []);
 
     // media -> find release, seasons (related parts) and rating
     useEffect(() => {
         let cancelled = false;
-        const myReq = ++reqRef.current;
         (async () => {
             setStatus('searching'); setSeasons([]); setActiveReleaseId(null); setGrade(null);
             setTypes([]); setTypeId(null); setEpisodes([]); setActiveEp(null);
             const lite = await anixartFindRelease(media);
-            if (cancelled || myReq !== reqRef.current) return;
-            if (!lite) { setStatus('notfound'); return; }
+            if (cancelled) return;
+            if (!lite) { setStatus('notfound'); onPlayRef.current(false); return; }
             const full = await anixartRelease(lite.id);
-            if (cancelled || myReq !== reqRef.current) return;
+            if (cancelled) return;
             const rel = full || lite;
             setGrade(typeof rel.grade === 'number' && rel.grade > 0 ? rel.grade : null);
             let list = (rel.related_releases && rel.related_releases.length)
@@ -58,7 +74,7 @@ export default function AnixartPanel({ media, onPlay }) {
             setStatus('ready');
         })();
         return () => { cancelled = true; };
-    }, [media?.id]);
+    }, [media]);
 
     // active release (season) -> voiceovers, auto-select the first
     useEffect(() => {
@@ -69,17 +85,18 @@ export default function AnixartPanel({ media, onPlay }) {
             const t = await anixartTypes(activeReleaseId);
             if (cancelled) return;
             setTypes(t);
-            if (t[0]) loadType(activeReleaseId, t[0].id, true);
+            if (t[0]) loadType(activeReleaseId, t[0].id, false);
+            else { setEpLoading(false); onPlayRef.current(false); }
         })();
-        return () => { cancelled = true; };
-    }, [activeReleaseId, loadType]);
+        return () => { cancelled = true; cancelEpisodes(); };
+    }, [activeReleaseId, loadType, cancelEpisodes]);
 
     if (status === 'searching') return <div className="anixart-bar"><span className="player-tab-dot" /> Ищем на Anixart…</div>;
     if (status === 'notfound') return <div className="anixart-bar anixart-bar-muted">На Anixart не найдено — выберите другой плеер выше</div>;
 
     const playEp = (pos) => {
         const ep = episodes.find(e => String(e.position) === String(pos));
-        if (ep) { setActiveEp(ep.position); onPlay(ep.url); }
+        if (ep) { episodeRef.current = ep.position; setActiveEp(ep.position); onPlay(ep.url, ep.position, true); }
     };
 
     return (
@@ -87,14 +104,18 @@ export default function AnixartPanel({ media, onPlay }) {
             {seasons.length > 1 && (
                 <label className="anixart-field">
                     <span className="anixart-field-label">Сезон / часть</span>
-                    <select className="anixart-select" value={activeReleaseId || ''} onChange={e => setActiveReleaseId(Number(e.target.value))}>
+                    <select className="anixart-select" value={activeReleaseId || ''} onChange={e => {
+                        episodeRef.current = 1;
+                        onPlayRef.current(null);
+                        setActiveReleaseId(Number(e.target.value));
+                    }}>
                         {seasons.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
                     </select>
                 </label>
             )}
             <label className="anixart-field">
                 <span className="anixart-field-label">Озвучка</span>
-                <select className="anixart-select" value={typeId || ''} onChange={e => loadType(activeReleaseId, Number(e.target.value), true)}>
+                <select className="anixart-select" disabled={!types.length} value={typeId || ''} onChange={e => loadType(activeReleaseId, Number(e.target.value), true)}>
                     {types.map(t => <option key={t.id} value={t.id}>{t.name}{t.episodes_count ? ` · ${t.episodes_count}` : ''}</option>)}
                 </select>
             </label>

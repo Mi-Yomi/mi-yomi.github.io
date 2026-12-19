@@ -4,7 +4,8 @@ import { I } from '../../lib/icons.jsx';
 
 function MangaCard({ item, onOpen }) {
     return (
-        <div className="manga-card" onClick={() => onOpen(item)} role="button">
+        <div className="manga-card">
+            <button className="card-open" aria-label={'Открыть ' + item.title} onClick={() => onOpen(item)} />
             <div className="manga-card-poster">
                 {item.cover
                     ? <img src={item.cover} alt={item.title} loading="lazy" decoding="async" referrerPolicy="origin" />
@@ -21,15 +22,14 @@ function MangaCard({ item, onOpen }) {
 
 export default function MangaTab() {
     const {
-        mangaFeed, mangaFeedTab, mangaFeedLoading, loadMangaFeed,
-        mangaQuery, setMangaQuery, mangaResults, mangaSearching,
+        mangaFeed, mangaFeedTab, mangaFeedLoading, mangaFeedError, loadMangaFeed,
+        mangaQuery, setMangaQuery, mangaResults, mangaSearching, mangaSearchError,
         openManga, mangaProgress, mangaLibrary,
     } = useApp();
 
     useEffect(() => {
-        if (mangaFeed.length === 0) loadMangaFeed('updated');
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+        if (!mangaFeed.length && !mangaFeedLoading && !mangaFeedError) loadMangaFeed(mangaFeedTab);
+    }, [mangaFeed.length, mangaFeedLoading, mangaFeedError, mangaFeedTab, loadMangaFeed]);
 
     const TABS = [
         { id: 'updated', label: 'Обновления' },
@@ -43,10 +43,11 @@ export default function MangaTab() {
 
     return (
         <div className="tab-content manga-tab">
+            <h1 className="sr-only">Манга</h1>
             <div className="manga-search-bar">
                 <span className="manga-search-icon">{I.search}</span>
                 <input
-                    className="manga-search-input"
+                    className="manga-search-input" aria-label="Поиск манги"
                     placeholder="Поиск манги, манхвы, маньхуа..."
                     value={mangaQuery}
                     onChange={(e) => setMangaQuery(e.target.value)}
@@ -56,11 +57,12 @@ export default function MangaTab() {
 
             {searching ? (
                 <div className="manga-section">
-                    <div className="manga-section-title">{mangaSearching ? 'Поиск…' : `Найдено: ${mangaResults.length}`}</div>
+                    {mangaSearchError ? <div className="manga-empty" role="alert">Поиск недоступен. Попробуйте ещё раз.</div>
+                        : <div className="manga-section-title" role="status">{mangaSearching ? 'Поиск…' : `Найдено: ${mangaResults.length}`}</div>}
                     <div className="manga-grid">
                         {mangaResults.map((m, i) => <MangaCard key={`${m.dir}-${i}`} item={m} onOpen={openManga} />)}
                     </div>
-                    {!mangaSearching && mangaResults.length === 0 && (
+                    {!mangaSearching && !mangaSearchError && mangaResults.length === 0 && (
                         <div className="manga-empty"><div className="manga-empty-icon">{I.search}</div>Ничего не найдено</div>
                     )}
                 </div>
@@ -89,7 +91,7 @@ export default function MangaTab() {
                     <div className="manga-feed-tabs">
                         {TABS.map((t) => (
                             <button
-                                key={t.id}
+                                key={t.id} aria-pressed={mangaFeedTab === t.id}
                                 className={`manga-feed-tab ${mangaFeedTab === t.id ? 'active' : ''}`}
                                 onClick={() => loadMangaFeed(t.id)}
                             >
@@ -98,6 +100,12 @@ export default function MangaTab() {
                         ))}
                     </div>
 
+                    {mangaFeedError && (
+                        <div role="alert" className="manga-empty">
+                            Не удалось загрузить мангу
+                            <button className="manga-reader-nav primary" onClick={() => loadMangaFeed(mangaFeedTab)}>Повторить</button>
+                        </div>
+                    )}
                     <div className="manga-grid">
                         {mangaFeedLoading
                             ? Array.from({ length: 12 }).map((_, i) => <div key={i} className="manga-card-skeleton" />)

@@ -1,6 +1,5 @@
 import { View, Text, ScrollView, Pressable, StyleSheet } from 'react-native';
 import { useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useData } from '../../providers/DataProvider';
 import Section from '../../components/components/Section';
 import { theme } from '../../theme';

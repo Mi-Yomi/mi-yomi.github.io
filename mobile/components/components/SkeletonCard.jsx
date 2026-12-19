@@ -1,6 +1,6 @@
 import { memo, useEffect } from 'react';
 import { View, StyleSheet } from 'react-native';
-import Animated, { useSharedValue, useAnimatedStyle, withRepeat, withTiming } from 'react-native-reanimated';
+import Animated, { useSharedValue, useAnimatedStyle, cancelAnimation, withRepeat, withTiming } from 'react-native-reanimated';
 import { theme } from '../../theme';
 
 const SkeletonCard = memo(function SkeletonCard() {
@@ -8,7 +8,8 @@ const SkeletonCard = memo(function SkeletonCard() {
 
     useEffect(() => {
         opacity.value = withRepeat(withTiming(1, { duration: 800 }), -1, true);
-    }, []);
+        return () => cancelAnimation(opacity);
+    }, [opacity]);
 
     const animStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
 

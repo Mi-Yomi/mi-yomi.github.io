@@ -1,9 +1,33 @@
-import { BASE, TMDB_KEY, COLLAPS_API, COLLAPS_TOKEN, ALLOHA_TOKEN } from '../config.js';
+import { BASE, BACKDROP, TMDB_KEY, COLLAPS_API, COLLAPS_TOKEN, ALLOHA_TOKEN } from '../config.js';
 
 const apiCache = new Map();
 const inflight = new Map();
 const CATALOG_TTL = 900000; // 15 min for catalog data
 const DEFAULT_TTL = 300000; // 5 min default
+
+// Only public home rows may outlive the page. Search terms, account data and
+// request URLs never go into this cache.
+const homePaths = new Set(['/trending/all/week', '/movie/popular', '/movie/top_rated', '/movie/upcoming?region=RU']);
+function readHome(path) {
+    if (!homePaths.has(path)) return;
+    try {
+        const cached = JSON.parse(localStorage.getItem('hades:home:ru:' + path) || 'null');
+        const age = Date.now() - cached?.ts;
+        if (age >= 0 && age < CATALOG_TTL && Array.isArray(cached.data?.results) && cached.data.results.length) return cached;
+    } catch { /* Use the network when storage is unavailable. */ }
+}
+
+export function warmHome() {
+    if (navigator.connection?.saveData) return;
+    api('/trending/all/week').then(data => {
+        const path = data?.results?.[0]?.backdrop_path;
+        if (!path) return;
+        const cover = new Image();
+        cover.fetchPriority = 'high';
+        cover.src = BACKDROP + path;
+    });
+}
+
 
 /**
  * Stale-while-revalidate TMDB API wrapper.
@@ -17,7 +41,7 @@ const DEFAULT_TTL = 300000; // 5 min default
 export const api = async (path, ttl) => {
     const effectiveTtl = ttl ?? (path.startsWith('/trending') || path.startsWith('/movie/popular') || path.startsWith('/movie/top_rated') || path.startsWith('/tv/') || path.startsWith('/discover/') || path.startsWith('/movie/upcoming') ? CATALOG_TTL : DEFAULT_TTL);
 
-    const cached = apiCache.get(path);
+    const cached = apiCache.get(path) || readHome(path);
     const isFresh = cached && Date.now() - cached.ts < effectiveTtl;
 
     if (isFresh) return cached.data;
@@ -41,10 +65,16 @@ async function fetchAndCache(path) {
             const res = await fetch(`${BASE}${path}${sep}api_key=${TMDB_KEY}&language=ru-RU`, { signal: controller.signal });
             if (!res.ok) throw new Error(`TMDB ${res.status}`);
             const data = await res.json();
-            apiCache.set(path, { data, ts: Date.now() });
+            const entry = { data, ts: Date.now() };
+            if (apiCache.size >= 100) apiCache.delete(apiCache.keys().next().value);
+            apiCache.set(path, entry);
+            if (homePaths.has(path) && data?.results?.length) {
+                try { localStorage.setItem('hades:home:ru:' + path, JSON.stringify(entry)); }
+                catch { /* The in-memory cache still works. */ }
+            }
             return data;
         } catch (err) {
-            console.error('TMDB API error:', err.message, path);
+            console.warn('TMDB API error:', err.message);
             return apiCache.get(path)?.data || null;
         } finally {
             clearTimeout(timeout);
@@ -59,11 +89,8 @@ async function fetchAndCache(path) {
 /**
  * YouTube trailers/teasers for a title, best first: russian before english,
  * trailers before teasers, official before fan uploads.
- * @param {number} id @param {string} type 'movie' | 'tv'
- * @returns {Promise<Array<{key:string,name:string,type:string,iso_639_1:string}>>}
  */
-export const getVideos = async (id, type) => {
-    const data = await api(`/${type}/${id}/videos?include_video_language=ru,en`);
+export const rankVideos = data => {
     const score = (v) => (v.iso_639_1 === 'ru' ? 0 : 4) + (v.type === 'Trailer' ? 0 : 2) + (v.official ? 0 : 1);
     return (data?.results || [])
         .filter((v) => v.site === 'YouTube' && v.key && (v.type === 'Trailer' || v.type === 'Teaser'))
@@ -79,36 +106,40 @@ export const getImdbId = async (tmdbId, type) => {
     } catch { return null; }
 };
 
-/** @param {string} imdbId @returns {Promise<Object|null>} */
-export const searchCollaps = async (imdbId) => {
+// Bound external provider lookups, including response-body reads. Navigating
+// to another title cancels the old request without affecting the new one.
+async function providerJson(url, signal) {
+    if (signal?.aborted) return null;
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    const timer = setTimeout(stop, 5000);
+    signal?.addEventListener('abort', stop, { once: true });
     try {
-        const res = await fetch(`${COLLAPS_API}/list?token=${COLLAPS_TOKEN}&imdb_id=${imdbId}`);
-        const data = await res.json();
-        return data?.results?.[0] || null;
-    } catch { return null; }
-};
+        const res = await fetch(url, { signal: controller.signal });
+        return res.ok ? await res.json() : null;
+    } catch {
+        return null;
+    } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', stop);
+    }
+}
 
-/** @param {string} kpId @returns {Promise<Object|null>} */
-export const searchAlloha = async (kpId) => {
-    try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 5000);
-        const res = await fetch(`https://api.alloha.tv/?token=${ALLOHA_TOKEN}&kp=${kpId}`, { signal: controller.signal }).catch(() => null);
-        clearTimeout(timeout);
-        if (!res || !res.ok) return null;
-        const data = await res.json();
-        return data.status === 'success' ? data.data : null;
-    } catch { return null; }
-};
+export async function searchCollaps(imdbId, signal) {
+    const data = await providerJson(`${COLLAPS_API}/list?token=${COLLAPS_TOKEN}&imdb_id=${encodeURIComponent(imdbId)}`, signal);
+    return data?.results?.[0] || null;
+}
 
-/** @param {string} title @returns {Promise<number|null>} */
-export const getMalId = async (title) => {
-    try {
-        const res = await fetch(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(title)}&limit=1`);
-        const data = await res.json();
-        return data?.data?.[0]?.mal_id || null;
-    } catch { return null; }
-};
+export async function searchAlloha(kpId, signal) {
+    const data = await providerJson(`https://api.alloha.tv/?token=${ALLOHA_TOKEN}&kp=${encodeURIComponent(kpId)}`, signal);
+    return data?.status === 'success' ? data.data : null;
+}
+
+export async function getMalId(title, signal) {
+    if (!title) return null;
+    const data = await providerJson(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(title)}&limit=1`, signal);
+    return data?.data?.[0]?.mal_id || null;
+}
 
 /** @param {Object} item @returns {boolean} */
 export const isAnime = (item) => {

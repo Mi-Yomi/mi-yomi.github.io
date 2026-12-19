@@ -1,3 +1,6 @@
+export const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+export const scrollBehavior = () => reducedMotion() ? 'instant' : 'smooth';
+
 /** Convert file to base64 data URL */
 export const toBase64 = (file) => new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -34,13 +37,16 @@ export const formatWatchTime = (seconds) => {
     return `${m}:${String(s).padStart(2, '0')}`;
 };
 
-/** Read watch progress from localStorage */
-export const getStoredProgress = (itemId) => {
+export const progressKey = (itemId, userId, type) => `hades_progress_${userId}:${type}:${itemId}`;
+
+/** Unowned records from older clients cannot safely be attributed on a shared PC. */
+export function getStoredProgress(itemId, userId, type = 'movie') {
+    if (!userId) return null;
     try {
-        const raw = localStorage.getItem(`hades_progress_${itemId}`);
+        const raw = localStorage.getItem(progressKey(itemId, userId, type));
         return raw ? JSON.parse(raw) : null;
     } catch { return null; }
-};
+}
 
 /** Genre lists for filters */
 export const HOME_GENRES = [
@@ -75,14 +81,6 @@ export const ANIME_GENRES = [
     { id: 'drama', label: 'Драма' },
 ];
 
-export const MOOD_MAP = {
-    fun: { genres: '35,10751', label: 'Весёлое' },
-    scary: { genres: '27,53', label: 'Страшное' },
-    sad: { genres: '18,10749', label: 'Грустное' },
-    tense: { genres: '28,53,80', label: 'Напряжённое' },
-    romantic: { genres: '10749,35', label: 'Романтика' },
-    epic: { genres: '12,14,878', label: 'Эпик' },
-};
 
 export const GENRE_NAMES = {
     28: 'Экшн', 35: 'Комедия', 18: 'Драма', 27: 'Хоррор', 878: 'Фантастика',

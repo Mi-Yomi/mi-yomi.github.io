@@ -3,12 +3,13 @@ import { View, Text, ScrollView, Pressable, StyleSheet, ActivityIndicator } from
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Image as ExpoImage } from 'expo-image';
-import { api, getImdbId, searchCollaps } from '../../../lib/tmdb';
+import { api, searchCollaps } from '../../../lib/tmdb';
 import { supabase } from '../../../lib/supabase';
 import { useData } from '../../../providers/DataProvider';
 import { BACKDROP } from '../../../lib/config';
-import { ratingColor, pluralize, FALLBACK_SOURCES, getAvatarUrl } from '../../../lib/utils';
+import { ratingColor, pluralize, sameTitle, FALLBACK_SOURCES, getAvatarUrl } from '../../../lib/utils';
 import { LIBRARY_STATUSES } from '../../../lib/libraryStatuses';
+import StatusPicker from '../../../components/components/StatusPicker';
 import MediaCard from '../../../components/components/MediaCard';
 import { theme } from '../../../theme';
 
@@ -16,62 +17,57 @@ export default function DetailsScreen() {
     const { type, id } = useLocalSearchParams();
     const router = useRouter();
     const insets = useSafeAreaInsets();
-    const { favorites, toggleFavorite, watchlist, toggleWatchlist, history, addToHistory, setItemStatus, getItemStatus } = useData();
+    const { favorites, toggleFavorite, watchlist, toggleWatchlist, history, addToHistory, getItemStatus } = useData();
     const [media, setMedia] = useState(null);
-    const [recommendations, setRecommendations] = useState([]);
     const [loading, setLoading] = useState(true);
-    const [season, setSeason] = useState(1);
-    const [episode, setEpisode] = useState(1);
-    const [sources, setSources] = useState([]);
+    const [retry, setRetry] = useState(0);
+    const [selection, setSelection] = useState(null);
+    const [collaps, setCollaps] = useState(null);
     const [statusPickerOpen, setStatusPickerOpen] = useState(false);
     const [movieReviews, setMovieReviews] = useState([]);
 
     useEffect(() => {
         let cancelled = false;
+        setMedia(null);
+        setSelection(null);
+        setCollaps(null);
+        setStatusPickerOpen(false);
+        setLoading(true);
         (async () => {
-            setLoading(true);
-            try {
-                const path = type === 'tv' ? `/tv/${id}` : `/movie/${id}`;
-                const data = await api(path);
-                if (!cancelled && data) setMedia(data);
-                const recPath = type === 'tv' ? `/tv/${id}/recommendations` : `/movie/${id}/recommendations`;
-                const rec = await api(recPath);
-                if (!cancelled && rec?.results) setRecommendations(rec.results.slice(0, 12));
-            } catch (e) {
-                console.warn(e);
-            } finally {
-                if (!cancelled) setLoading(false);
+            const data = await api(`/${type}/${id}?append_to_response=external_ids,recommendations`);
+            if (cancelled) return;
+            setLoading(false);
+            if (!data?.id) return;
+            setMedia(data);
+            const imdbId = data.external_ids?.imdb_id || data.imdb_id;
+            if (!imdbId) return;
+            const source = await searchCollaps(imdbId.replace(/^tt/, ''));
+            if (!cancelled && /^https:\/\//i.test(source?.iframe_url)) {
+                setCollaps({ id: 'collaps', name: 'Collaps', url: source.iframe_url });
             }
         })();
         return () => { cancelled = true; };
-    }, [type, id]);
+    }, [type, id, retry]);
 
     useEffect(() => {
         let cancelled = false;
-        (async () => {
-            const imdbId = await getImdbId(Number(id), type || 'movie');
-            if (!imdbId || cancelled) return;
-            const collaps = await searchCollaps(imdbId);
-            if (collaps?.iframe_url && !cancelled) setSources(prev => [{ id: 'collaps', name: 'Collaps', url: collaps.iframe_url }, ...prev]);
-        })();
+        setMovieReviews([]);
+        supabase.from('reviews').select('*, profiles(username, tag, avatar_url)')
+            .eq('movie_id', String(id)).eq('media_type', type)
+            .order('created_at', { ascending: false }).limit(30)
+            .then(({ data }) => { if (!cancelled) setMovieReviews(data || []); });
         return () => { cancelled = true; };
-    }, [type, id]);
+    }, [id, type, retry]);
 
-    useEffect(() => {
-        if (!id) return;
-        supabase.from('reviews').select('*, profiles(username, tag, avatar_url)').eq('movie_id', String(id)).order('created_at', { ascending: false }).then(({ data }) => setMovieReviews(data || []));
-    }, [id]);
-
-    const histEntry = history?.find(h => h.item_id === String(id));
-    const lastSeason = histEntry?.last_season || 1;
-    const lastEpisode = histEntry?.last_episode || 1;
-    const s = season || lastSeason || 1;
-    const e = episode || lastEpisode || 1;
-
-    const fallbackUrls = FALLBACK_SOURCES.map(fs => ({ id: fs.id, name: fs.name, url: fs.getUrl(Number(id), type || 'movie', s, e) }));
-    const allSources = [...sources, ...fallbackUrls];
-    const collapsSource = allSources.find(s => s.id === 'collaps');
-    const defaultPlayUrl = collapsSource?.url || allSources[0]?.url || fallbackUrls[0]?.url;
+    const recommendations = media?.recommendations?.results?.slice(0, 12) || [];
+    const histEntry = history?.find(h => sameTitle(h, id, type));
+    const seasonCount = media?.number_of_seasons || 1;
+    const s = Math.min(seasonCount, Math.max(1, selection?.season || histEntry?.last_season || 1));
+    const episodeCount = media?.seasons?.find(item => item.season_number === s)?.episode_count;
+    const e = Math.min(episodeCount || Infinity, Math.max(1, selection?.episode || histEntry?.last_episode || 1));
+    const fallbackUrls = FALLBACK_SOURCES.map(fs => ({ id: fs.id, name: fs.name, url: fs.getUrl(Number(id), type, s, e) }));
+    const allSources = collaps ? [collaps, ...fallbackUrls] : fallbackUrls;
+    const defaultPlayUrl = type === 'tv' && (selection || s > 1 || e > 1) ? fallbackUrls[0].url : allSources[0].url;
 
     const handlePlay = (url) => {
         addToHistory(media, type, type === 'tv' ? s : null, type === 'tv' ? e : null);
@@ -80,16 +76,19 @@ export default function DetailsScreen() {
 
     const currentStatus = getItemStatus(id, type);
 
-    if (loading || !media) {
-        return (
-            <View style={styles.loader}>
-                <ActivityIndicator size="large" color={theme.accent} />
-            </View>
-        );
-    }
+    if (loading) return <View style={styles.loader}><ActivityIndicator size="large" color={theme.accent} /></View>;
+    if (!media) return (
+        <View style={styles.loader}>
+            <Text style={styles.overview}>Не удалось загрузить карточку</Text>
+            <Pressable onPress={() => setRetry(value => value + 1)} style={styles.watchBtn}>
+                <Text style={styles.watchBtnText}>Повторить</Text>
+            </Pressable>
+            <Pressable onPress={() => router.back()} style={styles.sourceBtn}><Text style={styles.backText}>Назад</Text></Pressable>
+        </View>
+    );
 
-    const isFav = favorites?.some(f => f.item_id === String(id));
-
+    const isFav = favorites?.some(f => sameTitle(f, id, type));
+    const inList = watchlist?.some(w => sameTitle(w, id, type));
     return (
         <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
             <View style={styles.backdropWrap}>
@@ -127,6 +126,14 @@ export default function DetailsScreen() {
                 )}
                 {media.overview && <Text style={styles.overview}>{media.overview}</Text>}
 
+                {type === 'tv' && media.number_of_seasons > 0 && (
+                    <View style={styles.episodeRow}>
+                        <Stepper label="Сезон" value={s} max={seasonCount} onChange={season => setSelection({ season, episode: 1 })} />
+                        <Stepper label="Серия" value={e} max={episodeCount} onChange={episode => setSelection({ season: s, episode })} />
+                        {collaps && <Text style={styles.epLabel}>В Collaps серия выбирается внутри плеера.</Text>}
+                    </View>
+                )}
+
                 <Pressable onPress={() => handlePlay(defaultPlayUrl)} style={styles.watchBtn}>
                     <Text style={styles.watchBtnText}>▶ Смотреть</Text>
                 </Pressable>
@@ -140,24 +147,13 @@ export default function DetailsScreen() {
                 </View>
 
                 <View style={styles.actionRow}>
-                    <Pressable onPress={() => toggleWatchlist(media, type)} style={[styles.actionBtn, watchlist?.some(w => w.item_id === String(id)) && styles.actionBtnActive]}>
-                        <Text style={styles.actionBtnText}>🔖 {watchlist?.some(w => w.item_id === String(id)) ? 'В списке' : 'Буду смотреть'}</Text>
+                    <Pressable onPress={() => toggleWatchlist(media, type)} style={[styles.actionBtn, inList && styles.actionBtnActive]}>
+                        <Text style={styles.actionBtnText}>🔖 {inList ? 'В списке' : 'Буду смотреть'}</Text>
                     </Pressable>
                     <Pressable onPress={() => setStatusPickerOpen(true)} style={styles.actionBtn}>
                         <Text style={styles.actionBtnText}>{LIBRARY_STATUSES.find(st => st.id === currentStatus)?.icon || '📋'} {currentStatus ? LIBRARY_STATUSES.find(st => st.id === currentStatus)?.label : 'Статус'}</Text>
                     </Pressable>
                 </View>
-
-                {type === 'tv' && media.number_of_seasons > 0 && (
-                    <View style={styles.episodeRow}>
-                        <Text style={styles.epLabel}>Сезон {season} / Серия {episode}</Text>
-                        <View style={styles.epControls}>
-                            <Pressable onPress={() => setEpisode(Math.max(1, episode - 1))} style={styles.epBtn}><Text style={styles.epBtnText}>−</Text></Pressable>
-                            <Text style={styles.epNum}>S{season}E{episode}</Text>
-                            <Pressable onPress={() => setEpisode(episode + 1)} style={styles.epBtn}><Text style={styles.epBtnText}>+</Text></Pressable>
-                        </View>
-                    </View>
-                )}
 
                 {movieReviews.length > 0 && (
                     <View style={styles.reviewsSection}>
@@ -192,21 +188,21 @@ export default function DetailsScreen() {
                     </View>
                 )}
 
-                {statusPickerOpen && (
-                    <View style={styles.statusOverlay}>
-                        <View style={styles.statusModal}>
-                            <Text style={styles.statusTitle}>Статус в библиотеке</Text>
-                            {LIBRARY_STATUSES.map(st => (
-                                <Pressable key={st.id} onPress={async () => { if (await setItemStatus(media, type, st.id)) setStatusPickerOpen(false); }} style={[styles.statusOption, { borderColor: st.color }]}>
-                                    <Text style={[styles.statusOptionText, { color: st.color }]}>{st.icon} {st.label}</Text>
-                                </Pressable>
-                            ))}
-                            <Pressable onPress={() => setStatusPickerOpen(false)} style={styles.statusCancel}><Text>Отмена</Text></Pressable>
-                        </View>
-                    </View>
-                )}
             </View>
+            {statusPickerOpen && <StatusPicker item={media} type={type} onClose={() => setStatusPickerOpen(false)} />}
         </ScrollView>
+    );
+}
+
+function Stepper({ label, value, max, onChange }) {
+    return (
+        <View style={styles.epControls}>
+            <Pressable accessibilityLabel={label + ' минус'} onPress={() => onChange(value - 1)}
+                disabled={value <= 1} style={[styles.epBtn, value <= 1 && styles.disabled]}><Text style={styles.epBtnText}>−</Text></Pressable>
+            <Text style={styles.epNum}>{label} {value}</Text>
+            <Pressable accessibilityLabel={label + ' плюс'} onPress={() => onChange(value + 1)}
+                disabled={value >= max} style={[styles.epBtn, value >= max && styles.disabled]}><Text style={styles.epBtnText}>+</Text></Pressable>
+        </View>
     );
 }
 
@@ -240,18 +236,13 @@ const styles = StyleSheet.create({
     actionBtn: { flex: 1, padding: 14, backgroundColor: theme.surface, borderRadius: 12, alignItems: 'center' },
     actionBtnActive: { backgroundColor: 'rgba(229,9,20,0.2)' },
     actionBtnText: { color: theme.text, fontSize: 13, fontWeight: '700' },
-    statusOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', padding: 24, zIndex: 10 },
-    statusModal: { backgroundColor: theme.surface, borderRadius: 20, padding: 24 },
-    statusTitle: { fontSize: 18, fontWeight: '800', color: theme.text, marginBottom: 16 },
-    statusOption: { padding: 16, borderRadius: 12, borderWidth: 1, marginBottom: 8 },
-    statusOptionText: { fontSize: 15, fontWeight: '700' },
-    statusCancel: { marginTop: 12, padding: 14, alignItems: 'center' },
-    episodeRow: { marginBottom: 24 },
+    disabled: { opacity: 0.35 },
+    episodeRow: { marginBottom: 16, gap: 8 },
     epLabel: { fontSize: 13, color: theme.textMuted, marginBottom: 8 },
     epControls: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-    epBtn: { width: 40, height: 40, backgroundColor: theme.surface, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
+    epBtn: { width: 44, height: 44, backgroundColor: theme.surface, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
     epBtnText: { color: theme.text, fontSize: 18, fontWeight: '700' },
-    epNum: { color: theme.text, fontSize: 14, fontWeight: '700', minWidth: 60, textAlign: 'center' },
+    epNum: { color: theme.text, fontSize: 14, fontWeight: '700', minWidth: 80, textAlign: 'center' },
     reviewsSection: { marginBottom: 24 },
     reviewCard: { backgroundColor: theme.surface, borderRadius: 14, padding: 16, marginBottom: 12 },
     reviewHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },

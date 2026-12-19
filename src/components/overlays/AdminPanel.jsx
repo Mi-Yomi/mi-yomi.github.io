@@ -1,12 +1,14 @@
+import { useRef, useEffect } from 'react';
+import { Toasts } from '../layout/GlobalUi.jsx';
+import UserAvatar from '../common/UserAvatar.jsx';
 import { useApp } from '../../context/AppContext.jsx';
 import { I } from '../../lib/icons.jsx';
 
 export default function AdminPanel() {
   const {
-    adminOpen,
-    isAdmin,
+    adminSaving,
+    toasts,
     setAdminOpen,
-    setAdminEditingId,
     setAdminListTitle,
     setAdminListItems,
     adminEditingId,
@@ -31,15 +33,15 @@ export default function AdminPanel() {
     rejectUser,
   } = useApp();
 
-  if (!adminOpen || !isAdmin) {
-    return null;
-  }
-
-  const closePanel = () => { setAdminOpen(false); setAdminEditingId(null); setAdminListTitle(''); setAdminListItems([]); };
+  const dialog = useRef(null);
+  useEffect(() => { dialog.current.showModal(); }, []);
+  const closePanel = () => { if (!adminSaving) dialog.current.close(); };
 
   return (
-    <div className="admin-overlay">
-      <div className="admin-panel" role="dialog" aria-modal="true" aria-label="Админ-панель">
+    <dialog ref={dialog} className="admin-overlay" aria-label="Админ-панель"
+        onClose={() => { setAdminOpen(false); editCuratedList(null); }}
+        onCancel={e => { if (adminSaving) e.preventDefault(); }}>
+      <div className="admin-panel" aria-busy={adminSaving} inert={adminSaving ? '' : undefined}>
             <div className="admin-header">
                 <button className="admin-btn secondary admin-back" onClick={closePanel} aria-label="Закрыть">{I.back}</button>
                 <h2>Админ-панель</h2>
@@ -50,7 +52,7 @@ export default function AdminPanel() {
             <div className="admin-section">
                 <div className="admin-section-title">{adminEditingId ? <>{I.edit} Редактирование подборки</> : <>{I.plus} Новая подборка</>}</div>
                 <input
-                    className="admin-input"
+                    className="admin-input" aria-label="Название подборки"
                     value={adminListTitle}
                     onChange={e => setAdminListTitle(e.target.value)}
                     placeholder="Название (напр. Рекомендации года)"
@@ -60,7 +62,7 @@ export default function AdminPanel() {
                 <div className="admin-search-wrap">
                     <span className="admin-search-icon">{I.search}</span>
                     <input
-                        className="admin-input admin-input-search"
+                        className="admin-input admin-input-search" aria-label="Найти фильм или сериал"
                         value={adminSearchQuery}
                         onChange={e => setAdminSearchQuery(e.target.value)}
                         placeholder="Поиск фильмов и сериалов..."
@@ -70,14 +72,14 @@ export default function AdminPanel() {
                 {adminSearchResults.length > 0 && (
                     <div className="admin-search-results">
                         {adminSearchResults.map(item => (
-                            <div key={item.id} className="admin-search-item" onClick={() => addToAdminList(item)}>
+                            <button key={(item.media_type || 'movie') + ':' + item.id} className="admin-search-item" onClick={() => addToAdminList(item)}>
                                 {item.poster_path && <img src={`${IMG}${item.poster_path}`} alt="" />}
-                                <div className="admin-search-item-info">
-                                    <div className="admin-search-item-title">{item.title || item.name}</div>
-                                    <div className="admin-search-item-year">{(item.release_date || item.first_air_date || '').split('-')[0]} • {item.media_type === 'tv' ? 'Сериал' : 'Фильм'}</div>
-                                </div>
+                                <span className="admin-search-item-info">
+                                    <span className="admin-search-item-title">{item.title || item.name}</span>
+                                    <span className="admin-search-item-year">{(item.release_date || item.first_air_date || '').split('-')[0]} • {item.media_type === 'tv' ? 'Сериал' : 'Фильм'}</span>
+                                </span>
                                 <span style={{color:'var(--green)',fontSize:18}}>{I.plus}</span>
-                            </div>
+                            </button>
                         ))}
                     </div>
                 )}
@@ -89,11 +91,11 @@ export default function AdminPanel() {
                         </div>
                         <div style={{display:'flex',gap:8,overflowX:'auto',paddingBottom:8}}>
                             {adminListItems.map((item, idx) => (
-                                <div key={item.id} className="admin-list-item" style={{position:'relative'}}>
+                                <div key={(item.media_type || 'movie') + ':' + item.id} className="admin-list-item" style={{position:'relative'}}>
                                     {item.poster_path ? <img src={`${IMG}${item.poster_path}`} alt="" /> : <div style={{width:60,height:90,borderRadius:8,background:'var(--surface-2)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:9}}>{item.title}</div>}
                                     <div className="admin-list-item-title">{item.title}</div>
-                                    <button onClick={() => setAdminListItems(prev => prev.filter((_, i) => i !== idx))} style={{
-                                        position:'absolute',top:-4,right:-4,width:18,height:18,borderRadius:'50%',
+                                    <button aria-label={'Убрать ' + item.title} onClick={() => setAdminListItems(prev => prev.filter((_, i) => i !== idx))} style={{
+                                        position:'absolute',top:0,right:0,width:28,height:28,borderRadius:'50%',
                                         background:'var(--accent)',color:'white',border:'none',fontSize:10,
                                         display:'flex',alignItems:'center',justifyContent:'center',cursor:'pointer'
                                     }}>{I.x}</button>
@@ -104,11 +106,11 @@ export default function AdminPanel() {
                 )}
 
                 <div style={{display:'flex',gap:8,marginTop:16}}>
-                    <button className="admin-btn gold" style={{flex:1}} onClick={saveCuratedList} disabled={!adminListTitle.trim() || adminListItems.length === 0}>
+                    <button className="admin-btn gold" style={{flex:1}} onClick={saveCuratedList} disabled={adminSaving || !adminListTitle.trim() || adminListItems.length === 0}>
                         {adminEditingId ? <>{I.save} Сохранить</> : <>{I.sparkles} Создать подборку</>}
                     </button>
                     {adminEditingId && (
-                        <button className="admin-btn secondary" onClick={() => { setAdminEditingId(null); setAdminListTitle(''); setAdminListItems([]); }}>
+                        <button className="admin-btn secondary" onClick={() => editCuratedList(null)}>
                             Отмена
                         </button>
                     )}
@@ -132,7 +134,7 @@ export default function AdminPanel() {
                         </div>
                         <div className="admin-list-items">
                             {(list.items || []).slice(0, 8).map(item => (
-                                <div key={item.id} className="admin-list-item">
+                                <div key={(item.media_type || 'movie') + ':' + item.id} className="admin-list-item">
                                     {item.poster_path ? <img src={`${IMG}${item.poster_path}`} alt="" /> : <div style={{width:60,height:90,borderRadius:8,background:'var(--surface-2)'}}></div>}
                                     <div className="admin-list-item-title">{item.title}</div>
                                 </div>
@@ -145,7 +147,7 @@ export default function AdminPanel() {
                             <button className="admin-btn secondary" style={{flex:1,padding:'8px 0',fontSize:11}} onClick={() => editCuratedList(list)}>
                                 {I.edit} Изменить
                             </button>
-                            <button className="admin-btn danger" style={{padding:'8px 12px',fontSize:11}} onClick={() => deleteCuratedList(list.id)}>
+                            <button aria-label={'Удалить подборку ' + list.title} className="admin-btn danger" style={{padding:'8px 12px',fontSize:11}} onClick={() => deleteCuratedList(list.id)}>
                                 {I.trash}
                             </button>
                         </div>
@@ -157,7 +159,7 @@ export default function AdminPanel() {
             <div className="admin-section">
                 <div className="admin-section-title admin-section-title-row">
                     <span>{I.users} Заявки пользователей</span>
-                    <button className="admin-btn secondary admin-btn-sm" onClick={loadPendingUsers}>
+                    <button className="admin-btn secondary admin-btn-sm" disabled={approvalLoading} onClick={loadPendingUsers}>
                         {approvalLoading ? <>{I.hourglass}</> : <>{I.refresh}</>} Обновить
                     </button>
                 </div>
@@ -194,12 +196,7 @@ export default function AdminPanel() {
                     );
                     return filtered.map(u => (
                         <div key={u.id} className="approval-card">
-                            <div className="approval-avatar">
-                                {u.avatar_url
-                                    ? <img src={u.avatar_url} alt="" />
-                                    : (u.username || 'U').charAt(0).toUpperCase()
-                                }
-                            </div>
+                            <UserAvatar profile={u} className="approval-avatar" />
                             <div className="approval-info">
                                 <div className="approval-name">{u.username || 'User'}#{u.tag || '0000'}</div>
                                 <div className="approval-email">{u.email || '—'}</div>
@@ -207,10 +204,10 @@ export default function AdminPanel() {
                             </div>
                             <div className="approval-actions">
                                 {(u.status === 'pending' || !u.status || u.status === 'rejected') && (
-                                    <button className="approval-btn approve" onClick={() => approveUser(u.id)} title="Одобрить">{I.check}</button>
+                                    <button className="approval-btn approve" disabled={approvalLoading} onClick={() => approveUser(u.id)} title="Одобрить">{I.check}</button>
                                 )}
                                 {(u.status === 'pending' || !u.status || u.status === 'approved') && (
-                                    <button className="approval-btn reject" onClick={() => rejectUser(u.id)} title="Отклонить">{I.x}</button>
+                                    <button className="approval-btn reject" disabled={approvalLoading} onClick={() => rejectUser(u.id)} title="Отклонить">{I.x}</button>
                                 )}
                             </div>
                         </div>
@@ -218,6 +215,7 @@ export default function AdminPanel() {
                 })()}
             </div>
         </div>
-    </div>
+      <Toasts toasts={toasts} />
+    </dialog>
   );
 }

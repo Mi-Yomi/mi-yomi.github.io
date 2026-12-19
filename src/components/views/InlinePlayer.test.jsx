@@ -10,7 +10,7 @@ const media = { id: 157336, title: 'Интерстеллар', release_date: '20
 let playSource;
 let showToast;
 
-function PlayerHarness({ allohaData = null, season = 1, episode = 1 }) {
+function PlayerHarness({ allohaData = null, collapsData = null, loading = true, season = 1, episode = 1 }) {
     const [playerUrl, setPlayerUrl] = useState('');
     const [playerSource, setPlayerSource] = useState('');
     const [playerLoaded, setPlayerLoaded] = useState(false);
@@ -19,7 +19,7 @@ function PlayerHarness({ allohaData = null, season = 1, episode = 1 }) {
     const [currentEpisode, setCurrentEpisode] = useState(episode);
     const playerTimerRef = useRef(null);
     app.current = {
-        media, sourceLoading: true, seasonsData: [], allohaData,
+        media, sourceLoading: loading, seasonsData: [], allohaData, collapsData,
         currentSeason, setCurrentSeason, currentEpisode, setCurrentEpisode,
         playerUrl, setPlayerUrl, playerSource, setPlayerSource, playerLoaded, setPlayerLoaded,
         playerError, setPlayerError, playSource, playerTimerRef, showToast,
@@ -105,6 +105,35 @@ afterEach(() => {
 function selectRezka() {
     fireEvent.click(screen.getByRole('button', { name: /HDRezka/ }));
 }
+
+describe('Source selection', () => {
+    it('does not overwrite a saved preference while the second source loads', () => {
+        localStorage.setItem('hades_preferred_source', 'Alloha');
+        const collapsData = { iframe_url: 'https://collaps.example/film' };
+        const allohaData = { iframe: 'https://alloha.example/film' };
+        try {
+            const view = render(<PlayerHarness collapsData={collapsData} />);
+            expect(playSource).not.toHaveBeenCalled();
+            view.rerender(<PlayerHarness collapsData={collapsData} allohaData={allohaData} loading={false} />);
+            expect(playSource).toHaveBeenCalledWith(allohaData.iframe, 'Alloha', 1, 1, { auto: true });
+        } finally { localStorage.removeItem('hades_preferred_source'); }
+    });
+
+    it('limits the public player referrer and warns about verification only while selected', async () => {
+        const embed = 'https://hdrezka.asia/filmy/interstellar-2014?embed=player';
+        fetch.mockResolvedValue({ ok: true, json: async () => ({ ok: true, embed, verification: true }) });
+        playSource.mockImplementation((url, name) => {
+            app.current.setPlayerSource(name);
+            app.current.setPlayerUrl(url);
+        });
+        render(<PlayerHarness />);
+        selectRezka();
+        expect(await screen.findByRole('status')).toHaveTextContent('проверку');
+        expect(screen.getByTitle(media.title)).toHaveAttribute('referrerpolicy', 'origin');
+        fireEvent.click(screen.getByRole('button', { name: 'VidLink' }));
+        expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    });
+});
 
 describe('HDRezka resolver failures', () => {
     it('shows the server error with no iframe and retries the resolver', async () => {

@@ -1,15 +1,12 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { View, Text, ScrollView, Pressable, StyleSheet } from 'react-native';
 import { useRouter } from 'expo-router';
-import { useData } from '../providers/DataProvider';
+import { api } from '../lib/tmdb';
+import { moodPath, moods } from '../lib/discovery';
 import MediaCard from '../components/components/MediaCard';
 import { theme } from '../theme';
 
-const MOOD_OPTIONS = [
-    { id: 'fun', emoji: '😂', label: 'Весело' }, { id: 'scary', emoji: '😱', label: 'Страшно' },
-    { id: 'sad', emoji: '😢', label: 'Грустно' }, { id: 'tense', emoji: '😤', label: 'Напряжённо' },
-    { id: 'romantic', emoji: '❤️', label: 'Романтика' }, { id: 'epic', emoji: '🔥', label: 'Эпик' },
-];
+const MOOD_OPTIONS = Object.entries(moods).map(([id, value]) => ({ id, ...value }));
 const TYPE_OPTIONS = [{ id: 'movie', emoji: '🎬', label: 'Фильм' }, { id: 'tv', emoji: '📺', label: 'Сериал' }];
 const DURATION_OPTIONS = [
     { id: 'short', emoji: '⚡', label: 'До 90 мин' }, { id: 'medium', emoji: '🎯', label: '90-120 мин' },
@@ -18,18 +15,23 @@ const DURATION_OPTIONS = [
 
 export default function MoodScreen() {
     const router = useRouter();
-    const { fetchMoodResults } = useData();
+    const version = useRef(0);
     const [step, setStep] = useState(0);
     const [mood, setMood] = useState(null);
     const [type, setType] = useState(null);
-    const [duration, setDuration] = useState(null);
+    const [message, setMessage] = useState('');
     const [results, setResults] = useState([]);
     const [loading, setLoading] = useState(false);
 
-    const handleFetch = async () => {
+    const handleFetch = async duration => {
+        const current = ++version.current;
         setLoading(true);
-        const res = await fetchMoodResults(mood, type, duration);
-        setResults(res || []);
+        setMessage('Подбираем…');
+        const data = await api(moodPath(mood, type, duration));
+        if (current !== version.current) return;
+        const items = (data?.results || []).slice(0, 6);
+        setResults(items);
+        setMessage(!data ? 'Каталог не ответил. Повторите выбор.' : items.length ? '' : 'Ничего не найдено. Попробуйте другие параметры.');
         setLoading(false);
     };
 
@@ -75,18 +77,19 @@ export default function MoodScreen() {
                     {type === 'movie' ? (
                         <View style={styles.grid}>
                             {DURATION_OPTIONS.map(d => (
-                                <Pressable key={d.id} onPress={() => { setDuration(d.id); handleFetch(); }} style={styles.moodCard} disabled={loading}>
+                                <Pressable key={d.id} onPress={() => handleFetch(d.id)} style={styles.moodCard} disabled={loading}>
                                     <Text style={styles.moodEmoji}>{d.emoji}</Text>
                                     <Text style={styles.moodLabel}>{d.label}</Text>
                                 </Pressable>
                             ))}
                         </View>
                     ) : (
-                        <Pressable onPress={handleFetch} style={styles.fetchBtn} disabled={loading}>
+                        <Pressable onPress={() => handleFetch()} style={styles.fetchBtn} disabled={loading}>
                             <Text style={styles.fetchText}>{loading ? 'Подбираем...' : '🔍 Подобрать'}</Text>
                         </Pressable>
                     )}
-                    <Pressable onPress={() => setStep(1)} style={styles.backBtn}><Text style={styles.backText}>← Назад</Text></Pressable>
+                    {!!message && <Text style={styles.backText}>{message}</Text>}
+                    <Pressable onPress={() => { version.current++; setLoading(false); setMessage(''); setStep(1); }} style={styles.backBtn}><Text style={styles.backText}>← Назад</Text></Pressable>
                 </>
             )}
 
@@ -95,10 +98,10 @@ export default function MoodScreen() {
                     <Text style={styles.resultsTitle}>Подобрано для вас</Text>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.resultsRow}>
                         {results.map(item => (
-                            <MediaCard key={item.id} item={item} width={140} />
+                            <MediaCard key={item.id} item={{ ...item, media_type: type }} width={140} />
                         ))}
                     </ScrollView>
-                    <Pressable onPress={() => { setResults([]); setStep(0); setMood(null); setType(null); setDuration(null); }} style={styles.resetBtn}>
+                    <Pressable onPress={() => { setResults([]); setStep(0); setMood(null); setType(null); setMessage(''); }} style={styles.resetBtn}>
                         <Text style={styles.resetText}>🔄 Заново</Text>
                     </Pressable>
                 </ScrollView>

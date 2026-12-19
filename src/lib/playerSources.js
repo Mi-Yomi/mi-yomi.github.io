@@ -1,3 +1,4 @@
+import { MOSFILM_VIDEO } from './mosfilm.js';
 import { HDREZKA_FN } from './config.js';
 
 // Alloha's published migration: https://allohatv.github.io/replace.min.js
@@ -28,7 +29,7 @@ export const FALLBACK_SOURCES = [
 ];
 
 /** Russian balancers that handle their own season/episode navigation inside the iframe. */
-export const isRuSource = (name) => ['Collaps', 'Alloha', 'Anixart', 'HDRezka', 'Kodik'].includes(name);
+export const isRuSource = (name) => ['Collaps', 'Alloha', 'Anixart', 'HDRezka', 'Kodik', 'RUTUBE'].includes(name);
 
 /** HDRezka resolve endpoint of our Edge Function — returns { ok, embed } JSON.
  *  We resolve the balancer URL via fetch and point the iframe straight at it
@@ -53,6 +54,10 @@ export function buildPlayerSources({ media, collapsData, allohaData, isAnimeCont
     const type = media.media_type || (media.first_air_date ? 'tv' : 'movie');
     const sources = [];
 
+    const video = type === 'movie' && MOSFILM_VIDEO[Number(id)];
+    if (video) {
+        sources.push({ id: 'rutube', name: 'RUTUBE', lang: 'ru', url: `https://rutube.ru/play/embed/${video}/`, builtinEpisodes: true, needsReferrer: true, ads: true });
+    }
     if (collapsData?.iframe_url) {
         // Collaps uses document.referrer to select its working embed host. Sending only
         // our origin is sufficient and avoids leaking a title-specific page URL.
@@ -61,9 +66,7 @@ export function buildPlayerSources({ media, collapsData, allohaData, isAnimeCont
     if (allohaData?.iframe) {
         sources.push({ id: 'alloha', name: 'Alloha', lang: 'ru', url: allohaPlayerUrl(allohaData.iframe, allohaData.id_kp), builtinEpisodes: true, needsReferrer: true, ads: true });
     }
-    // HDRezka — only if its Edge Function is configured. Special: resolved via fetch
-    // (the function returns the cinemar.cc embed URL), then the iframe points straight
-    // at cinemar. Sandboxed + unsafe-url referrer (cinemar 404s without a Referer).
+    // Deferred lookup: only contact the resolver on an explicit HDRezka selection.
     if (HDREZKA_FN) {
         sources.push({ id: 'hdrezka', name: 'HDRezka', lang: 'ru', special: 'hdrezka', resolveUrl: hdrezkaResolveUrl(media), builtinEpisodes: true, ads: true });
     }

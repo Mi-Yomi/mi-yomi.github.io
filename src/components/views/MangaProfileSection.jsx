@@ -12,7 +12,8 @@ function fmtTime(sec) {
 
 function MiniCard({ item, onOpen }) {
     return (
-        <div className="manga-card" onClick={() => onOpen({ dir: item.dir, title: item.title, cover: item.cover })} role="button">
+        <div className="manga-card">
+            <button className="card-open" aria-label={'Открыть ' + item.title} onClick={() => onOpen({ dir: item.dir, title: item.title, cover: item.cover })} />
             <div className="manga-card-poster">
                 {item.cover
                     ? <img src={item.cover} alt={item.title} loading="lazy" decoding="async" referrerPolicy="origin" />

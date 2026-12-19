@@ -1,103 +1,116 @@
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext.jsx';
+import { api } from '../../lib/api/tmdb.js';
 import { I } from '../../lib/icons.jsx';
+import { moodPath, moods } from '../../../mobile/lib/discovery.js';
 import Card from '../common/Card.jsx';
 
+const formats = [
+    { id: 'movie', icon: I.film, label: 'Фильм' },
+    { id: 'tv', icon: I.tv, label: 'Сериал' },
+];
+const durations = [
+    { id: 'short', icon: I.zap, label: 'До 90 мин' },
+    { id: 'medium', icon: I.target, label: '90–120 мин' },
+    { id: 'long', icon: I.clock, label: '120+ мин' },
+    { id: 'any', icon: I.shuffle, label: 'Без разницы' },
+];
+const options = Object.entries(moods).map(([id, { label, emoji }]) => ({ id, label, icon: emoji }));
+
 export default function MoodOverlay() {
-  const {
-    moodOpen,
-    setMoodOpen,
-    moodStep,
-    moodMood,
-    setMoodMood,
-    setMoodStep,
-    moodType,
-    setMoodType,
-    tg,
-    setMoodDuration,
-    fetchMoodResults,
-    moodLoading,
-    moodResults,
-    MOOD_MAP,
-    openDetails,
-  } = useApp();
+    const { setMoodOpen, tg, openDetails } = useApp();
+    const dialog = useRef(null);
+    const title = useRef(null);
+    const version = useRef(0);
+    const [mood, setMood] = useState(null);
+    const [type, setType] = useState(null);
+    const [results, setResults] = useState(null);
+    const [loading, setLoading] = useState(false);
+    const [failed, setFailed] = useState(false);
 
-  if (!moodOpen) {
-    return null;
-  }
+    useEffect(() => { dialog.current.showModal(); }, []);
+    useEffect(() => {
+        title.current?.focus();
+        dialog.current.scrollTop = 0;
+    }, [mood, type, results]);
 
-  return (
-    <div className="mood-overlay">
-            <div className="mood-header">
-                <button className="mood-close" onClick={() => setMoodOpen(false)}>{I.x}</button>
-                <span style={{fontSize:16,fontWeight:800,display:'flex',alignItems:'center',gap:6}}>{I.target} Что посмотреть?</span>
-            </div>
+    const pick = async duration => {
+        const current = ++version.current;
+        setLoading(true);
+        setFailed(false);
+        const data = await api(moodPath(mood, type, duration));
+        if (version.current !== current) return;
+        setLoading(false);
+        if (!data) { setFailed(true); return; }
+        setResults((data.results || []).slice(0, 6));
+    };
+    const back = () => {
+        version.current++;
+        setLoading(false);
+        setFailed(false);
+        if (results) {
+            setResults(null);
+            setType(null);
+            setMood(null);
+        } else if (type) setType(null);
+        else setMood(null);
+    };
+    const choose = id => {
+        if (!mood) setMood(id);
+        else if (!type) setType(id);
+        else pick(id);
+        tg?.HapticFeedback?.impactOccurred?.(type ? 'medium' : 'light');
+    };
+    const choices = !mood ? options : !type ? formats : durations;
+    const question = !mood ? 'Какое настроение?' : !type ? 'Фильм или сериал?' :
+        type === 'movie' ? 'Сколько времени на фильм?' : 'Подобрать сериал?';
 
-            {moodStep === 0 && (
-                <>
-                    <div className="mood-step-title">Какое настроение?</div>
-                    <div className="mood-step-sub">Выберите что вам сейчас хочется</div>
-                    <div className="mood-grid">
-                        {[{id:'fun',emoji:'😂',label:'Весело'},{id:'scary',emoji:'😱',label:'Страшно'},{id:'sad',emoji:'😢',label:'Грустно'},{id:'tense',emoji:'😤',label:'Напряжённо'},{id:'romantic',emoji:'❤️',label:'Романтика'},{id:'epic',emoji:'🔥',label:'Эпик'}].map(m => (
-                            <div key={m.id} className={`mood-card ${moodMood === m.id ? 'selected' : ''}`} onClick={() => { setMoodMood(m.id); setMoodStep(1); tg?.HapticFeedback?.impactOccurred?.('light'); }}>
-                                <div className="mood-card-emoji">{m.emoji}</div>
-                                <div className="mood-card-label">{m.label}</div>
-                            </div>
-                        ))}
-                    </div>
-                </>
-            )}
-
-            {moodStep === 1 && (
-                <>
-                    <div className="mood-step-title">Фильм или сериал?</div>
-                    <div className="mood-step-sub">Выберите формат</div>
-                    <div className="mood-grid">
-                        {[{id:'movie',icon:I.film,label:'Фильм'},{id:'tv',icon:I.tv,label:'Сериал'}].map(t => (
-                            <div key={t.id} className={`mood-card ${moodType === t.id ? 'selected' : ''}`} onClick={() => { setMoodType(t.id); setMoodStep(2); tg?.HapticFeedback?.impactOccurred?.('light'); }}>
-                                <div className="mood-card-emoji mood-card-icon">{t.icon}</div>
-                                <div className="mood-card-label">{t.label}</div>
-                            </div>
-                        ))}
-                    </div>
-                    <button className="mood-back" onClick={() => setMoodStep(0)}>{I.back} Назад</button>
-                </>
-            )}
-
-            {moodStep === 2 && (
-                <>
-                    <div className="mood-step-title">{moodType === 'movie' ? 'Длительность?' : 'Готово!'}</div>
-                    <div className="mood-step-sub">{moodType === 'movie' ? 'Сколько времени у вас?' : 'Ищем лучшие варианты...'}</div>
-                    {moodType === 'movie' ? (
-                        <div className="mood-grid">
-                            {[{id:'short',icon:I.zap,label:'До 90 мин'},{id:'medium',icon:I.target,label:'90-120 мин'},{id:'long',icon:I.clock,label:'120+ мин'},{id:'any',icon:I.shuffle,label:'Без разницы'}].map(d => (
-                                <div key={d.id} className="mood-card" onClick={() => { setMoodDuration(d.id); fetchMoodResults(); tg?.HapticFeedback?.impactOccurred?.('medium'); }}>
-                                    <div className="mood-card-emoji mood-card-icon">{d.icon}</div>
-                                    <div className="mood-card-label">{d.label}</div>
-                                </div>
-                            ))}
-                        </div>
-                    ) : <div style={{textAlign:'center',padding:20}}><button className="filter-apply" style={{width:'100%'}} onClick={fetchMoodResults}>{moodLoading ? 'Подбираем...' : <>{I.search} Подобрать</>}</button></div>}
-                    <button className="mood-back" onClick={() => setMoodStep(1)}>{I.back} Назад</button>
-                </>
-            )}
-
-            {moodStep === 3 && (
-                <div className="mood-results">
-                    <div className="mood-results-title">
-                        {MOOD_MAP[moodMood]?.label || ''}: вот что мы нашли
-                    </div>
-                    {moodResults.length > 0 ? (
-                        <div className="mood-results-grid">
-                            {moodResults.map(r => (
-                                <Card key={r.id} item={{...r, media_type: moodType}} onSelect={(item, type) => { setMoodOpen(false); openDetails(item, type); }} type={moodType} />
-                            ))}
-                        </div>
-                    ) : (
-                        <div style={{textAlign:'center',padding:40,color:'var(--text-muted)'}}>Ничего не найдено, попробуйте другие параметры</div>
-                    )}
-                    <button className="mood-back" onClick={() => setMoodStep(0)}>{I.refresh} Попробовать снова</button>
+    return (
+        <dialog ref={dialog} className="mood-overlay" aria-label="Что посмотреть?" onClose={() => setMoodOpen(false)}>
+            <div className="mood-content">
+                <div className="mood-header">
+                    <button className="mood-close" aria-label="Закрыть подбор" onClick={() => dialog.current.close()}>{I.x}</button>
+                    {I.target} Что посмотреть?
                 </div>
-            )}
-        </div>
-  );
+                {results ? (
+                    <div className="mood-results">
+                        <h2 className="mood-results-title" tabIndex={-1} ref={title}>Подборка для вас</h2>
+                        {results.length > 0 ? (
+                            <div className="mood-results-grid">
+                                {results.map(r => (
+                                    <Card key={r.id} item={{ ...r, media_type: type }} type={type}
+                                        onSelect={item => { setMoodOpen(false); openDetails(item, type); }} />
+                                ))}
+                            </div>
+                        ) : <p>Ничего не найдено. Попробуйте другие параметры.</p>}
+                    </div>
+                ) : (
+                    <>
+                        <h2 className="mood-step-title" tabIndex={-1} ref={title}>{question}</h2>
+                        <p className="mood-step-sub" role="status">
+                            {loading ? 'Подбираем…' : failed ? 'Каталог не ответил. Повторите выбор.' :
+                                mood ? 'Настроение «' + moods[mood].label + '»' : 'Выберите один вариант'}
+                        </p>
+                        {type === 'tv' ? (
+                            <button className="filter-apply" disabled={loading} onClick={() => pick()}>{I.search} Подобрать</button>
+                        ) : (
+                            <div className="mood-grid">
+                                {choices.map(option => (
+                                    <button type="button" disabled={loading} key={option.id} className="mood-card" onClick={() => choose(option.id)}>
+                                        <span className="mood-card-emoji mood-card-icon" aria-hidden="true">{option.icon}</span>
+                                        <span className="mood-card-label">{option.label}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </>
+                )}
+                {mood && (
+                    <button className="mood-back" onClick={back}>
+                        {results ? <>{I.refresh} Попробовать снова</> : <>{I.back} Назад</>}
+                    </button>
+                )}
+            </div>
+        </dialog>
+    );
 }

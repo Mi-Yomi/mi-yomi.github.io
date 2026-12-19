@@ -1,16 +1,17 @@
 import { Alert } from 'react-native';
-import { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
+import { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { api } from '../lib/tmdb';
 import { supabase } from '../lib/supabase';
 import { useAuth } from './AuthProvider';
 import { LIBRARY_STATUSES } from '../lib/libraryStatuses';
-import { MOOD_MAP } from '../lib/utils';
-import { getStoredProgress } from '../lib/utils';
+import { recommendations } from '../lib/discovery';
+import { sameTitle } from '../lib/utils';
 
 const DataContext = createContext(null);
 
 export function DataProvider({ children }) {
-    const { user } = useAuth();
+    const { user: account, userApproved } = useAuth();
+    const user = userApproved ? account : null;
     const [trending, setTrending] = useState([]);
     const [popular, setPopular] = useState([]);
     const [topRated, setTopRated] = useState([]);
@@ -61,7 +62,7 @@ export function DataProvider({ children }) {
 
     const loadUserData = useCallback(async (userId) => {
         const [fav, hist, wl, lib, rev] = await Promise.all([
-            supabase.from('favorites').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(30),
+            supabase.from('favorites').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
             supabase.from('history').select('*').eq('user_id', userId).order('watched_at', { ascending: false }).limit(30),
             supabase.from('watchlist').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
             supabase.from('user_library').select('*').eq('user_id', userId).order('updated_at', { ascending: false }),
@@ -74,81 +75,71 @@ export function DataProvider({ children }) {
         if (rev.data) setReviews(rev.data);
     }, []);
 
-    const loadForYou = useCallback(async () => {
-        if (history.length === 0) return;
-        const recentIds = history.slice(0, 5);
-        const allRecs = [];
-        await Promise.all(recentIds.map(async (h) => {
-            const type = h.media_type || 'movie';
-            const data = await api(`/${type}/${h.item_id}/recommendations`);
-            if (data?.results) allRecs.push(...data.results);
-        }));
-        const unique = allRecs.filter((v, i, a) => a.findIndex(t => t.id === v.id) === i).slice(0, 20);
-        setForYou(unique);
+    useEffect(() => {
+        if (!history.length) { setForYou([]); return; }
+        let cancelled = false;
+        recommendations(history, api).then(items => { if (!cancelled) setForYou(items); });
+        return () => { cancelled = true; };
     }, [history]);
 
-    const fetchMoodResults = useCallback(async (moodMood, moodType, moodDuration) => {
-        const genreStr = MOOD_MAP[moodMood]?.genres || '28';
-        const type = moodType === 'tv' ? 'tv' : 'movie';
-        let url = `/discover/${type}?with_genres=${genreStr}&sort_by=vote_average.desc&vote_count.gte=200`;
-        if (moodDuration === 'short' && type === 'movie') url += '&with_runtime.lte=90';
-        else if (moodDuration === 'medium' && type === 'movie') url += '&with_runtime.gte=90&with_runtime.lte=120';
-        else if (moodDuration === 'long' && type === 'movie') url += '&with_runtime.gte=120';
-        const data = await api(url);
-        return (data?.results || []).slice(0, 6);
-    }, []);
-
     useEffect(() => {
+        if (!user) return;
         loadCatalog();
         loadCuratedLists();
-    }, [loadCatalog, loadCuratedLists]);
+    }, [user, loadCatalog, loadCuratedLists]);
 
     useEffect(() => {
         if (user) loadUserData(user.id);
     }, [user, loadUserData]);
 
-    useEffect(() => {
-        if (history.length > 0 && forYou.length === 0) loadForYou();
-    }, [history, forYou.length, loadForYou]);
+    const pending = useRef(new Set());
+    const toggleSaved = useCallback(async (table, item, type = 'movie') => {
+        if (!user || !item?.id) return false;
+        const key = [table, type, item.id].join(':');
+        if (pending.current.has(key)) return false;
+        pending.current.add(key);
+        try {
+            const [rows, setRows] = table === 'favorites' ? [favorites, setFavorites] : [watchlist, setWatchlist];
+            const remove = rows.some(x => sameTitle(x, item.id, type));
+            const row = {
+                user_id: user.id, item_id: String(item.id), media_type: type,
+                title: item.title || item.name, poster_path: item.poster_path, backdrop_path: item.backdrop_path,
+                vote_average: item.vote_average, release_date: item.release_date || item.first_air_date,
+            };
+            const query = supabase.from(table);
+            const { error } = remove
+                ? await query.delete().eq('user_id', user.id).eq('item_id', row.item_id).eq('media_type', type)
+                : await query.upsert(row, { onConflict: 'user_id,item_id,media_type' });
+            if (error) {
+                Alert.alert('Не удалось изменить список', 'Попробуйте ещё раз.');
+                return false;
+            }
+            setRows(prev => {
+                const rest = prev.filter(x => !sameTitle(x, item.id, type));
+                return remove ? rest : [row, ...rest];
+            });
+            return true;
+        } finally { pending.current.delete(key); }
+    }, [user, favorites, watchlist]);
+    const toggleFavorite = useCallback((item, type) => toggleSaved('favorites', item, type), [toggleSaved]);
+    const toggleWatchlist = useCallback((item, type) => toggleSaved('watchlist', item, type), [toggleSaved]);
 
-    const toggleFavorite = useCallback(async (item, type) => {
-        if (!user) return;
-        const isFav = favorites.some(f => f.item_id === String(item.id));
-        if (isFav) {
-            await supabase.from('favorites').delete().eq('user_id', user.id).eq('item_id', String(item.id));
-            setFavorites(prev => prev.filter(f => f.item_id !== String(item.id)));
-        } else {
-            const favItem = { user_id: user.id, item_id: String(item.id), media_type: type, title: item.title || item.name, poster_path: item.poster_path, backdrop_path: item.backdrop_path, vote_average: item.vote_average, release_date: item.release_date || item.first_air_date };
-            await supabase.from('favorites').insert(favItem);
-            setFavorites(prev => [favItem, ...prev]);
-        }
-    }, [user, favorites]);
-
-    const toggleWatchlist = useCallback(async (item, type) => {
-        if (!user) return;
-        const isIn = watchlist.some(w => w.item_id === String(item.id));
-        if (isIn) {
-            await supabase.from('watchlist').delete().eq('user_id', user.id).eq('item_id', String(item.id));
-            setWatchlist(prev => prev.filter(w => w.item_id !== String(item.id)));
-        } else {
-            const wItem = { user_id: user.id, item_id: String(item.id), media_type: type, title: item.title || item.name, poster_path: item.poster_path, backdrop_path: item.backdrop_path, vote_average: item.vote_average, release_date: item.release_date || item.first_air_date };
-            await supabase.from('watchlist').insert(wItem);
-            setWatchlist(prev => [wItem, ...prev]);
-        }
-    }, [user, watchlist]);
-
-    const addToHistory = useCallback(async (item, type, season = null, episode = null) => {
-        if (!user || !item) return;
-        const itemId = String(item.id);
-        await supabase.from('history').delete().eq('user_id', user.id).eq('item_id', itemId);
-        const coreItem = {
-            user_id: user.id, item_id: itemId, media_type: type || 'movie',
-            title: item.title || item.name || 'Unknown', poster_path: item.poster_path || null,
+    const addToHistory = useCallback(async (item, type = 'movie', season = null, episode = null) => {
+        if (!user || !item?.id) return false;
+        const row = {
+            user_id: user.id, item_id: String(item.id), media_type: type,
+            title: item.title || item.name || 'Без названия', poster_path: item.poster_path || null,
             watched_at: new Date().toISOString(), last_season: season, last_episode: episode,
+            backdrop_path: item.backdrop_path, vote_average: item.vote_average || 0,
+            release_date: item.release_date || item.first_air_date,
         };
-        await supabase.from('history').insert(coreItem);
-        const localItem = { ...coreItem, backdrop_path: item.backdrop_path, vote_average: item.vote_average || 0, release_date: item.release_date || item.first_air_date };
-        setHistory(prev => [localItem, ...prev.filter(h => h.item_id !== itemId)].slice(0, 50));
+        const { error } = await supabase.from('history').upsert(row, { onConflict: 'user_id,item_id,media_type' });
+        if (error) {
+            Alert.alert('Не удалось обновить историю');
+            return false;
+        }
+        setHistory(prev => [row, ...prev.filter(h => !sameTitle(h, item.id, type))].slice(0, 50));
+        return true;
     }, [user]);
 
     const clearHistory = useCallback(() => {
@@ -165,7 +156,7 @@ export function DataProvider({ children }) {
     }, [user]);
 
     const getItemStatus = useCallback((itemId, type = 'movie') =>
-        library.find(l => String(l.item_id) === String(itemId) && l.media_type === type)?.status || null,
+        library.find(l => sameTitle(l, itemId, type))?.status || null,
     [library]);
 
     const setItemStatus = useCallback(async (item, type = 'movie', status) => {
@@ -186,7 +177,7 @@ export function DataProvider({ children }) {
             return false;
         }
         setLibrary(prev => {
-            const rest = prev.filter(l => l.user_id !== user.id || String(l.item_id) !== itemId || l.media_type !== type);
+            const rest = prev.filter(l => !sameTitle(l, itemId, type));
             return remove ? rest : [row, ...rest];
         });
         return true;
@@ -225,9 +216,9 @@ export function DataProvider({ children }) {
         trending, popular, topRated, tvPopular, tvTop, tvOnAir, animeMovies, animeSeries, upcoming, forYou,
         favorites, history, watchlist, reviews, library, curatedLists, dataLoading,
         clearHistory, toggleFavorite, toggleWatchlist, setItemStatus, getItemStatus, addToHistory,
-        loadCatalog, loadUserData, loadForYou, fetchMoodResults, loadCuratedLists,
+        loadCatalog, loadUserData, loadCuratedLists,
         sortItems, libraryByStatus, libraryCounts,
-    }), [trending, popular, topRated, tvPopular, tvTop, tvOnAir, animeMovies, animeSeries, upcoming, forYou, favorites, history, watchlist, reviews, library, curatedLists, dataLoading, clearHistory, toggleFavorite, toggleWatchlist, setItemStatus, getItemStatus, addToHistory, sortItems, libraryByStatus, libraryCounts]);
+    }), [trending, popular, topRated, tvPopular, tvTop, tvOnAir, animeMovies, animeSeries, upcoming, forYou, favorites, history, watchlist, reviews, library, curatedLists, dataLoading, clearHistory, toggleFavorite, toggleWatchlist, setItemStatus, getItemStatus, addToHistory, sortItems, libraryByStatus, libraryCounts, loadCatalog, loadUserData, loadCuratedLists]);
 
     return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
 }

@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import { supabase } from '../lib/supabase';
 import { View, Text, ScrollView, Pressable, StyleSheet } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -12,16 +13,33 @@ export default function FriendProfileScreen() {
     const { friendId } = useLocalSearchParams();
     const router = useRouter();
     const insets = useSafeAreaInsets();
-    const { viewingFriend, friendData, loadFriendProfile, setViewingFriend } = useSocial();
+    const { friends } = useSocial();
+    const [details, setDetails] = useState(null);
+    const [retry, setRetry] = useState(0);
 
     useEffect(() => {
-        if (friendId && viewingFriend?.id !== friendId) {
-            loadFriendProfile({ id: friendId });
-        }
-        return () => setViewingFriend(null);
-    }, [friendId, loadFriendProfile]);
+        if (!friendId) return;
+        let active = true;
+        setDetails(null);
+        const fail = () => { if (active) setDetails({ id: friendId, error: true }); };
+        Promise.all([
+            supabase.from('profiles').select('id,username,tag,avatar_url,cover_url').eq('id', friendId).single(),
+            supabase.from('favorites').select('*').eq('user_id', friendId).order('created_at', { ascending: false }),
+            supabase.from('history').select('*').eq('user_id', friendId).order('watched_at', { ascending: false }).limit(50),
+            supabase.from('reviews').select('*').eq('user_id', friendId).order('created_at', { ascending: false }),
+        ]).then(([p, fav, hist, rev]) => {
+            if (!active) return;
+            if (p.error || p.data?.id !== friendId) return fail();
+            setDetails({
+                id: friendId, profile: p.data, favorites: fav.data, history: hist.data, reviews: rev.data,
+                error: Boolean(fav.error || hist.error || rev.error),
+            });
+        }).catch(fail);
+        return () => { active = false; };
+    }, [friendId, retry]);
 
-    const friend = viewingFriend || { id: friendId };
+    const friendData = details?.id === friendId && details ? details : {};
+    const friend = friends.find(row => row.id === friendId) || {};
     const profile = friendData.profile || friend;
 
     return (
@@ -41,18 +59,25 @@ export default function FriendProfileScreen() {
                 ) : (
                     <View style={[styles.avatar, styles.avatarPlaceholder]}><Text style={styles.avatarText}>{(friend.username || 'Д')[0].toUpperCase()}</Text></View>
                 )}
-                <Text style={styles.name}>{friend.username || profile?.username || 'Друг'}#{friend.tag || profile?.tag || ''}</Text>
+                <Text style={styles.name}>{profile.username || friend.username || 'Друг'}#{profile.tag || friend.tag || ''}</Text>
             </View>
+            {!friendData.id && friendId && <Text style={styles.sectionTitle}>Загрузка профиля…</Text>}
+            {friendData.error && (
+                <Pressable accessibilityRole="button" onPress={() => setRetry(value => value + 1)} style={styles.reviewCard}>
+                    <Text style={styles.reviewTitle}>Не все данные доступны</Text>
+                    <Text style={styles.reviewContent}>Повторить</Text>
+                </Pressable>
+            )}
             <View style={styles.section}>
                 <Text style={styles.sectionTitle}>Избранное</Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
-                    {(friendData.favorites || []).map(f => <MediaCard key={f.item_id} item={{ ...f, id: f.item_id }} width={100} compact />)}
+                    {(friendData.favorites || []).map(f => <MediaCard key={f.media_type + ':' + f.item_id} item={{ ...f, id: f.item_id }} width={100} compact />)}
                 </ScrollView>
             </View>
             <View style={styles.section}>
                 <Text style={styles.sectionTitle}>История</Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
-                    {(friendData.history || []).slice(0, 10).map(h => <MediaCard key={h.item_id} item={{ ...h, id: h.item_id }} width={100} compact />)}
+                    {(friendData.history || []).slice(0, 10).map(h => <MediaCard key={h.media_type + ':' + h.item_id} item={{ ...h, id: h.item_id }} width={100} compact />)}
                 </ScrollView>
             </View>
             {(friendData.reviews || []).length > 0 && (

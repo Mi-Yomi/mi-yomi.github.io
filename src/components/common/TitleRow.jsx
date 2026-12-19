@@ -1,3 +1,4 @@
+import { scrollBehavior } from '../../lib/utils.js';
 import { useEffect, useRef, useState } from 'react';
 import TitleTile from './TitleTile.jsx';
 import { I } from '../../lib/icons.jsx';
@@ -17,7 +18,7 @@ export default function TitleRow({ items }) {
         el.addEventListener('scroll', check, { passive: true });
         return () => { observer.disconnect(); el.removeEventListener('scroll', check); };
     }, [items]);
-    const move = dir => track.current.scrollBy({ left: dir * track.current.clientWidth * 0.85, behavior: 'smooth' });
+    const move = dir => track.current.scrollBy({ left: dir * track.current.clientWidth * 0.85, behavior: scrollBehavior() });
     return (
         <div className="title-row">
             <div className="title-track" ref={track}>

@@ -177,11 +177,11 @@ export default function MangaReader() {
     });
 
     return (
-        <div className="manga-reader">
+        <div className="manga-reader" role="main" aria-label="Чтение манги" onKeyDown={() => setChrome(true)}>
             <div className={`manga-reader-bar top ${chrome ? '' : 'hidden'}`}>
-                <button className="manga-reader-btn" onClick={closeReader} aria-label="Закрыть">{I.back}</button>
+                <button autoFocus className="manga-reader-btn" onClick={closeReader} aria-label="Закрыть">{I.back}</button>
                 <div className="manga-reader-title">
-                    <div className="manga-reader-name">{mangaTitle?.title}</div>
+                    <h1 className="manga-reader-name">{mangaTitle?.title}</h1>
                     {mangaCurrentChapter && <div className="manga-reader-ch">Том {mangaCurrentChapter.tome} · Глава {mangaCurrentChapter.chapter}</div>}
                 </div>
             </div>
@@ -258,10 +258,10 @@ export default function MangaReader() {
                                                 <span className="manga-chapter-divider-text">Конец главы {sec.chapter.chapter}</span>
                                                 <span className="manga-chapter-divider-line" />
                                             </div>
-                                            <button className="manga-reader-comments-toggle" onClick={() => toggleComments(sec.chapter.id)}>
-                                                {I.msg} Комментарии к главе {sec.comments.length ? `(${sec.comments.length})` : ''}
+                                            <button className="manga-reader-comments-toggle" aria-expanded={openComments.has(sec.chapter.id)} onClick={() => toggleComments(sec.chapter.id)}>
+                                                {I.msg} Комментарии к главе
                                             </button>
-                                            {openComments.has(sec.chapter.id) && <MangaComments comments={sec.comments} emptyText="К этой главе пока нет комментариев" />}
+                                            {openComments.has(sec.chapter.id) && <MangaComments chapterId={sec.chapter.cid} emptyText="К этой главе пока нет комментариев" />}
                                         </div>
                                     </>
                                 )}

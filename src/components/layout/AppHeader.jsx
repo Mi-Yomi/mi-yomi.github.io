@@ -5,12 +5,12 @@ import { I } from '../../lib/icons.jsx';
 
 export default function AppHeader() {
     const {
-        tab, goTab, userProfile, query, setQuery, searchOpen, setSearchOpen, detailsOpen, playerOpen,
+        tab, goTab, userProfile, query, setQuery, searchOpen, setSearchOpen, detailsOpen,
         viewingFriend, setNotifOpen, unreadNotifCount, friendRequests, mangaTitle, notifOpen, adminOpen,
     } = useApp();
     const header = useRef(null);
     const input = useRef(null);
-    const hidden = detailsOpen || playerOpen || viewingFriend;
+    const hidden = detailsOpen || mangaTitle || viewingFriend;
 
     useEffect(() => {
         const content = document.querySelector('.content');
@@ -72,10 +72,12 @@ export default function AppHeader() {
                         input.current.focus();
                     }}>{I.x}</button>}
                 </div>
-                <button className="header-avatar" onClick={() => goTab('profile')} aria-label="Профиль"
+                <button className="header-avatar" onClick={() => goTab('profile')}
+                    aria-label={friendRequests.length ? `Профиль, заявок в друзья: ${friendRequests.length}` : 'Профиль'}
+                    data-initial={userProfile?.avatar_url ? undefined : (userProfile?.username?.[0]?.toUpperCase() || 'U')}
                     aria-current={!searchOpen && tab === 'profile' ? 'page' : undefined}>
-                    {userProfile?.avatar_url ? <img src={userProfile.avatar_url} alt="" /> : (userProfile?.username?.[0]?.toUpperCase() || 'U')}
-                    {friendRequests.length > 0 && <span className="nav-badge">{friendRequests.length}</span>}
+                    {userProfile?.avatar_url && <img src={userProfile.avatar_url} alt="" />}
+                    {friendRequests.length > 0 && <span className="nav-badge" aria-hidden="true">{friendRequests.length}</span>}
                 </button>
             </div>
         </header>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/api/supabase.js';
 import { ADMIN_EMAIL, WHITELIST_ENABLED } from '../lib/config.js';
 import { toBase64 } from '../lib/utils.js';
@@ -23,6 +23,34 @@ const DEV_PROFILE = {
 const _isAdminEmail = email => !!(ADMIN_EMAIL && email === ADMIN_EMAIL);
 const _withAdminView = (profile, emailIsAdmin) =>
     emailIsAdmin ? { ...profile, is_admin: true, status: 'approved' } : profile;
+
+async function profileImage(file, limit) {
+    if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'].includes(file.type)) {
+        throw new Error('Выберите JPG, PNG, WEBP, GIF или AVIF');
+    }
+    if (file.size > 16 * 1024 * 1024) throw new Error('Размер файла должен быть до 16 МБ');
+    const src = URL.createObjectURL(file);
+    try {
+        const img = new Image();
+        img.src = src;
+        await img.decode();
+        // Preserve animations. Downsample static photos before uploading them as profile data.
+        if (file.type === 'image/gif' || file.type === 'image/webp') {
+            if (file.size > 4 * 1024 * 1024) throw new Error('Для GIF и WEBP выберите файл до 4 МБ');
+        } else {
+            const scale = Math.min(1, limit / Math.max(img.naturalWidth, img.naturalHeight));
+            if (scale < 1 || file.size > 512 * 1024) {
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+                canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+                canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+                const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', 0.85));
+                if (blob && blob.size < file.size) return toBase64(blob);
+            }
+        }
+        return toBase64(file);
+    } finally { URL.revokeObjectURL(src); }
+}
 
 function useProfileImage(userId, field, setProfile) {
     useEffect(() => {
@@ -77,6 +105,7 @@ export default function useAuth(tab) {
             const profile = session?.profile;
             const mismatch = !!profile && (!next?.id || profile.id !== next.id);
             setStartupError(mismatch);
+            setNameEditOpen(false);
             setUser(mismatch ? null : next);
             setUserProfile(profile && !mismatch ? _withAdminView(profile, _isAdminEmail(next.email)) : null);
             setNewUsername(mismatch ? '' : profile?.username || '');
@@ -142,64 +171,45 @@ export default function useAuth(tab) {
         return true;
     }, [user, newUsername]);
 
-    /**
-     * Toggle whether an item is hidden from friends. `key` is `String(item_id)` for
-     * movies/series or `m:{slug}` for manga. Persisted in profiles.hidden_items;
-     * friends' profile views filter their visible items against this list.
-     * Returns the new hidden state (true = now hidden).
-     */
-    const toggleHidden = useCallback(async (key) => {
-        if (!user || !key) return false;
-        const cur = Array.isArray(userProfile?.hidden_items) ? userProfile.hidden_items : [];
-        const willHide = !cur.includes(key);
-        const next = willHide ? [...cur, key] : cur.filter(k => k !== key);
-        const { error } = await supabase.from('profiles').update({ hidden_items: next }).eq('id', user.id).select('id');
-        if (error) return null;
-        setUserProfile(prev => ({ ...prev, hidden_items: next }));
-        return willHide;
-    }, [user, userProfile]);
+    // Bare legacy IDs apply to both a film and a series. The API splits them
+    // on first edit and updates just the requested title, even across devices.
+    const isHidden = useCallback(key => {
+        const keys = userProfile?.hidden_items;
+        if (!key || !Array.isArray(keys)) return false;
+        const legacy = /^(?:movie|tv):(\d+)$/.exec(key)?.[1];
+        return keys.some(k => String(k) === key || (legacy && String(k) === legacy));
+    }, [userProfile?.hidden_items]);
 
-    const isHidden = useCallback((key) => (userProfile?.hidden_items || []).includes(key), [userProfile]);
+    const changingVisibility = useRef(false);
+    const toggleHidden = useCallback(async key => {
+        if (!user || !key || changingVisibility.current) return null;
+        const hidden = !isHidden(key);
+        changingVisibility.current = true;
+        try {
+            const { data, error } = await supabase.from('profiles')
+                .update({ hidden_change: { key, hidden } }).eq('id', user.id).select('hidden_items').single();
+            const keys = data?.hidden_items;
+            if (error || !Array.isArray(keys) || keys.includes(key) !== hidden) return null;
+            setUserProfile(prev => prev?.id === user.id ? { ...prev, hidden_items: keys } : prev);
+            return hidden;
+        } finally {
+            changingVisibility.current = false;
+        }
+    }, [user, isHidden]);
 
-    const handleLogout = useCallback(async () => {
-        await supabase.auth.signOut();
-        setUser(null);
-        setUserProfile(null);
+    const handleLogout = useCallback(() => {
+        if (window.location.hash) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        return supabase.auth.signOut();
     }, []);
 
-    const handleProfileImage = useCallback(async (e, type) => {
-        const file = e.target.files?.[0];
-        if (!file || !user) return;
-        const maxSize = 512 * 1024;
-        let uploadFile = file;
-        if (file.size > maxSize && ['image/jpeg', 'image/png'].includes(file.type)) {
-            try {
-                const bitmap = await createImageBitmap(file);
-                const maxDim = type === 'cover' ? 1200 : 400;
-                const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
-                const canvas = new OffscreenCanvas(bitmap.width * scale, bitmap.height * scale);
-                const ctx = canvas.getContext('2d');
-                ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-                const blob = await canvas.convertToBlob({ type: 'image/webp', quality: 0.82 });
-                if (blob.size < file.size) uploadFile = new File([blob], `${type}.webp`, { type: blob.type });
-            } catch {}
-        }
-        const path = `${user.id}/${type}_${Date.now()}`;
-        const { error: uploadError } = await supabase.storage
-            .from('avatars')
-            .upload(path, uploadFile, { upsert: true, contentType: uploadFile.type });
-        if (uploadError) {
-            const base64 = await toBase64(uploadFile);
-            setUserProfile(prev => ({ ...prev, [`${type}_url`]: base64 }));
-            await supabase.from('profiles').update({ [`${type}_url`]: base64 }).eq('id', user.id).select('id');
-            return;
-        }
-        const { data: urlData } = supabase.storage.from('avatars').getPublicUrl(path);
-        const publicUrl = urlData?.publicUrl;
-        if (publicUrl) {
-            setUserProfile(prev => ({ ...prev, [`${type}_url`]: publicUrl }));
-            await supabase.from('profiles').update({ [`${type}_url`]: publicUrl }).eq('id', user.id).select('id');
-        }
+    const handleProfileImage = useCallback(async (file, type) => {
+        if (!user || !file || !['cover', 'avatar'].includes(type)) return false;
+        const field = type + '_url';
+        const image = await profileImage(file, type === 'cover' ? 1200 : 400);
+        const { error, count } = await supabase.from('profiles').update({ [field]: image }).eq('id', user.id).select('id');
+        if (error || count === 0) return false;
+        setUserProfile(prev => prev?.id === user.id ? { ...prev, [field]: image } : prev);
+        return true;
     }, [user]);
 
     const refreshApprovalStatus = useCallback(async () => {

@@ -72,8 +72,10 @@ describe('getStoredProgress', () => {
 
     it('returns parsed progress data', () => {
         const progress = { time: 120, duration: 5400, ts: Date.now() };
-        localStorage.setItem('hades_progress_42', JSON.stringify(progress));
-        const result = getStoredProgress('42');
+        localStorage.setItem('hades_progress_owner:movie:42', JSON.stringify(progress));
+        expect(getStoredProgress('42', 'another')).toBeNull();
+        expect(getStoredProgress('42', 'owner', 'tv')).toBeNull();
+        const result = getStoredProgress('42', 'owner');
         expect(result.time).toBe(120);
         expect(result.duration).toBe(5400);
     });

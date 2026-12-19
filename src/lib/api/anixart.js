@@ -15,12 +15,12 @@ async function aniFetch(path, options) {
     const timeout = setTimeout(() => ctrl.abort(), 8000);
     try {
         const res = await fetch(`${ANIXART}${path}`, { signal: ctrl.signal, ...options });
-        clearTimeout(timeout);
         if (!res.ok) return null;
         return await res.json();
     } catch {
-        clearTimeout(timeout);
         return null;
+    } finally {
+        clearTimeout(timeout);
     }
 }
 
@@ -35,14 +35,25 @@ export async function anixartSearch(query) {
     return data?.content || [];
 }
 
-/** Try the Russian title first, then the original title, return the best release match. */
-export async function anixartFindRelease(media) {
+// The panel and its comments refer to the same TMDB object during one visit.
+const lookups = new WeakMap();
+export function anixartFindRelease(media) {
+    if (!lookups.has(media)) {
+        lookups.set(media, findRelease(media).then(result => {
+            if (!result) lookups.delete(media);
+            return result;
+        }));
+    }
+    return lookups.get(media);
+}
+
+async function findRelease(media) {
     const queries = [
         media.name || media.title,
         media.original_name || media.original_title,
     ].filter(Boolean);
     const year = (media.first_air_date || media.release_date || '').slice(0, 4);
-    for (const q of queries) {
+    for (const q of new Set(queries)) {
         const results = await anixartSearch(q);
         if (results.length) {
             // Prefer an exact-ish title and matching year when we can

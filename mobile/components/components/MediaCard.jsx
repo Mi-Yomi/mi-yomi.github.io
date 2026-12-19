@@ -21,7 +21,7 @@ const MediaCard = memo(function MediaCard({ item, width = 140, compact }) {
     }, [item.id, type, router]);
 
     return (
-        <Pressable onPress={handlePress} style={({ pressed }) => [styles.card, { width }, pressed && styles.pressed]}>
+        <Pressable accessibilityRole="button" accessibilityLabel={item.title || item.name} onPress={handlePress} style={({ pressed }) => [styles.card, { width }, pressed && styles.pressed]}>
             <View style={[styles.posterWrap, { width }]}>
                 {item.poster_path ? (
                     <Image source={{ uri: `${IMG_SM}${item.poster_path}` }} style={styles.poster} contentFit="cover" transition={300} placeholder={{ blurhash: 'L6PZfSi_.AyE_3t7t7R**0o#DgR4' }} />
@@ -40,7 +40,7 @@ const MediaCard = memo(function MediaCard({ item, width = 140, compact }) {
             <Text style={styles.title} numberOfLines={2}>{item.title || item.name}</Text>
             <View style={styles.meta}>
                 <Text style={styles.year}>{year || '—'}</Text>
-                {genre && <Text style={styles.genre}>{genre}</Text>}
+                {!compact && genre && <Text numberOfLines={1} style={styles.genre}>{genre}</Text>}
             </View>
         </Pressable>
     );

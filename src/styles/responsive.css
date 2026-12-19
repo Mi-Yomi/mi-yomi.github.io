@@ -60,7 +60,7 @@
     }
     .skeleton-hero { height: 82vh; max-height: 760px; min-height: 560px; }
 
-    .hero-slide .hero-bg, .hero-bg { background-position: center 18%; }
+    .hero-slide .hero-bg, .hero-bg { object-position: center 18%; background-position: center 18%; }
 
     /* Two-direction gradient: dark bottom + dark left, image breathes on the right */
     .hero-slide .hero-grad, .hero-grad {

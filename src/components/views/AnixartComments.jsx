@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { I } from '../../lib/icons.jsx';
 import { anixartFindRelease, anixartComments } from '../../lib/api/anixart.js';
 
@@ -11,23 +11,21 @@ export default function AnixartComments({ media }) {
     const [status, setStatus] = useState('loading'); // loading | ready | hidden
     const [comments, setComments] = useState([]);
     const [revealed, setRevealed] = useState({});
-    const reqRef = useRef(0);
 
     useEffect(() => {
         let cancelled = false;
-        const myReq = ++reqRef.current;
         (async () => {
             setStatus('loading'); setComments([]); setRevealed({});
             const rel = await anixartFindRelease(media);
-            if (cancelled || myReq !== reqRef.current) return;
+            if (cancelled) return;
             if (!rel) { setStatus('hidden'); return; }
             const list = await anixartComments(rel.id, 0, 2);
-            if (cancelled || myReq !== reqRef.current) return;
+            if (cancelled) return;
             setComments(list);
             setStatus(list.length ? 'ready' : 'hidden');
         })();
         return () => { cancelled = true; };
-    }, [media?.id]);
+    }, [media]);
 
     if (status === 'loading') return <div className="ax-comments-status"><span className="player-tab-dot" /> Загрузка обсуждения с Anixart…</div>;
     if (status === 'hidden') return null;
@@ -50,9 +48,11 @@ export default function AnixartComments({ media }) {
                             </div>
                             {c.likes_count > 0 && <div className="ax-comment-likes">{I.thumbsUp} {c.likes_count}</div>}
                         </div>
-                        <div className={`ax-comment-text ${spoiler ? 'spoiler' : ''}`} onClick={() => spoiler && setRevealed(p => ({ ...p, [c.id]: true }))}>
-                            {spoiler ? '⚠ Спойлер — нажмите, чтобы показать' : c.message}
-                        </div>
+                        {spoiler ? (
+                            <button className="ax-comment-text spoiler" onClick={() => setRevealed(p => ({ ...p, [c.id]: true }))}>
+                                Показать спойлер
+                            </button>
+                        ) : <div className="ax-comment-text">{c.message}</div>}
                     </div>
                 );
             })}

@@ -1,20 +1,48 @@
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import TelegramButton from '../common/TelegramButton.jsx';
 import { useApp } from '../../context/AppContext.jsx';
 
+function PhotoEdit({ type, label }) {
+    const { handleProfileImage, showToast } = useApp();
+    const [busy, setBusy] = useState(false);
+    async function upload(e) {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file || busy) return;
+        setBusy(true);
+        try {
+            const saved = await handleProfileImage(file, type);
+            showToast(saved ? 'Изображение сохранено' : 'Не удалось сохранить изображение. Попробуйте ещё раз');
+        } catch (err) {
+            showToast(err.name === 'Error' ? err.message : 'Не удалось прочитать изображение');
+        } finally { setBusy(false); }
+    }
+    return (
+        <label className={`profile-${type}-edit`} title={label} aria-busy={busy}>
+            {busy ? <span aria-hidden="true">…</span> : (
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M9 4h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h3z" />
+                    <circle cx="12" cy="13" r="4" />
+                </svg>
+            )}
+            <input type="file" aria-label={label} accept="image/jpeg,image/png,image/webp,image/gif,image/avif" disabled={busy} onChange={upload} />
+        </label>
+    );
+}
+
 const ProfileHeader = memo(function ProfileHeader() {
-    const { userProfile, handleProfileImage, user, I, setNameEditOpen, favCount, histCount, revCount, friends, profileTab, setProfileTab } = useApp();
+    const { userProfile, user, I, setNameEditOpen, favCount, histCount, revCount, friends, profileTab, setProfileTab } = useApp();
 
     return (
         <>
             <div className="profile-header">
                 <div className="profile-cover" style={{ backgroundImage: userProfile?.cover_url ? `url(${userProfile.cover_url})` : '' }}>
-                    <label className="profile-cover-edit">📷 <input type="file" accept="image/*" hidden onChange={e => handleProfileImage(e, 'cover')} /></label>
+                    <PhotoEdit type="cover" label="Изменить обложку" />
                 </div>
                 <div className="profile-user">
                     <div className="profile-avatar-wrap">
-                        {userProfile?.avatar_url ? <img src={userProfile.avatar_url} className="profile-avatar" alt="Ваш аватар" /> : <div className="profile-avatar-placeholder">{user.email[0].toUpperCase()}</div>}
-                        <label className="profile-avatar-edit">📷 <input type="file" accept="image/*" hidden onChange={e => handleProfileImage(e, 'avatar')} /></label>
+                        {userProfile?.avatar_url ? <img src={userProfile.avatar_url} className="profile-avatar" alt="Ваш аватар" /> : <div className="profile-avatar-placeholder">{(userProfile?.username || user?.email || '?')[0].toUpperCase()}</div>}
+                        <PhotoEdit type="avatar" label="Изменить аватар" />
                     </div>
                     <div className="profile-info">
                         <h1><button className="profile-name" aria-label={`Сменить имя ${userProfile?.username || ""}`} onClick={() => setNameEditOpen(true)}>{userProfile?.username} {I.edit}</button></h1>
@@ -28,10 +56,10 @@ const ProfileHeader = memo(function ProfileHeader() {
                 </div>
             )}
             <div className="profile-stats">
-                <div className="profile-stat" onClick={() => setProfileTab('favorites')}><div className="profile-stat-num">{favCount}</div><div className="profile-stat-label">Избранное</div></div>
-                <div className="profile-stat" onClick={() => setProfileTab('history')}><div className="profile-stat-num">{histCount}</div><div className="profile-stat-label">Просмотрено</div></div>
-                <div className="profile-stat" onClick={() => setProfileTab('reviews')}><div className="profile-stat-num">{revCount}</div><div className="profile-stat-label">Отзывы</div></div>
-                <div className="profile-stat" onClick={() => setProfileTab('friends')}><div className="profile-stat-num">{friends.length}</div><div className="profile-stat-label">Друзья</div></div>
+                <button type="button" className="profile-stat" aria-pressed={profileTab === 'favorites'} onClick={() => setProfileTab('favorites')}><span className="profile-stat-num">{favCount}</span><span className="profile-stat-label">Избранное</span></button>
+                <button type="button" className="profile-stat" aria-pressed={profileTab === 'history'} onClick={() => setProfileTab('history')}><span className="profile-stat-num">{histCount}</span><span className="profile-stat-label">Просмотрено</span></button>
+                <button type="button" className="profile-stat" aria-pressed={profileTab === 'reviews'} onClick={() => setProfileTab('reviews')}><span className="profile-stat-num">{revCount}</span><span className="profile-stat-label">Отзывы</span></button>
+                <button type="button" className="profile-stat" aria-pressed={profileTab === 'friends'} onClick={() => setProfileTab('friends')}><span className="profile-stat-num">{friends.length}</span><span className="profile-stat-label">Друзья</span></button>
             </div>
         </>
     );

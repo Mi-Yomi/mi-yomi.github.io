@@ -9,12 +9,15 @@ import sys
 import tempfile
 import unittest
 import uuid
-from unittest.mock import call, patch
+from contextlib import closing
+from unittest.mock import Mock, call, patch
 from http.client import HTTPMessage
 from urllib.error import HTTPError, URLError
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-os.environ['HADES_DB_PATH'] = os.path.join(tempfile.mkdtemp(prefix='hades-test-'), 'test.sqlite')
+_test_db = tempfile.TemporaryDirectory(prefix='hades-test-')
+unittest.addModuleCleanup(_test_db.cleanup)
+os.environ['HADES_DB_PATH'] = os.path.join(_test_db.name, 'test.sqlite')
 os.environ.setdefault('HADES_ADMIN_EMAIL', 'admin@example.com')
 
 spec = importlib.util.spec_from_file_location('local_api', os.path.join(HERE, 'local-api.py'))
@@ -111,6 +114,56 @@ class RezkaTests(unittest.TestCase):
         with patch.object(api, 'rezka_search', return_value=[item]), patch.object(api, 'fetch_text', return_value=html):
             embed, _ = api.rezka_resolve('Film', '2014', 'movie')
         self.assertEqual(embed, 'https://api.nextembed.ws/embed/movie/180?a=1&b=2')
+
+    def test_disambiguate_remakes_films_and_series(self):
+        items = [
+            {'year': '1984', 'isSeries': False},
+            {'year': '2000', 'isSeries': True},
+            {'year': '2021', 'isSeries': False},
+        ]
+        self.assertIs(api.pick_title(items, '2021', 'movie'), items[2])
+        self.assertIs(api.pick_title(items, '2000', 'tv'), items[1])
+        self.assertIsNone(api.pick_title(items, '2000', 'movie'))
+        self.assertIsNone(api.pick_title(items, '2021', 'tv'))
+        self.assertIsNone(api.pick_title(items, '2024', 'movie'))
+
+    def test_alternate_embed_has_exact_title_and_same_origin(self):
+        results = '''<h2><a href="/filmy/title-2021">Дюна (2021)</a></h2>
+                     <h2><a href="/filmy/title-1984">Дюна (1984)</a></h2>
+                     <h2><a href="/serialy/title-2000">Дюна (1 сезон)</a></h2>
+                     <h2><a href="/filmy/other-2024">Дюна: Часть вторая (2024)</a></h2>'''
+        base = api.REZKA_PUBLIC + '/serialy/title-2000'
+        with patch.object(api, 'fetch_text', side_effect=[
+                results, '<meta property="og:video:iframe" content="' + base + '?embed=player">',
+                '<meta property="og:video:iframe" content="https://different.example/film">',
+                '<meta property="og:video:iframe" content="' + base + '?embed=trailer">']):
+            hits = api.public_rezka_search('дюна')
+            self.assertEqual(len(hits), 3)
+            item = api.pick_title(hits, '2000', 'tv')
+            self.assertEqual(api.public_rezka_frame(item), base + '?embed=player')
+            self.assertIsNone(api.public_rezka_frame(item))
+            self.assertIsNone(api.public_rezka_frame(item))
+
+    def test_failed_source_falls_back_without_repeating_identical_lookups(self):
+        item = {'year': '2021', 'isSeries': False, 'url': api.REZKA_PUBLIC + '/filmy/test-2021'}
+        api.lookup_rezka.cache_clear()
+        self.addCleanup(api.lookup_rezka.cache_clear)
+        with patch.object(api, 'REZKA_MIRRORS', ['https://primary.example', api.REZKA_PUBLIC]), \
+             patch.object(api, '_rezka_retry_at', 0), \
+             patch.object(api, 'rezka_resolve', side_effect=RuntimeError('offline')) as main, \
+             patch.object(api, 'public_rezka_search', return_value=[item]) as search, \
+             patch.object(api, 'public_rezka_frame', return_value=item['url'] + '?embed=player') as frame:
+            for _ in range(2):
+                self.assertEqual(api.lookup_rezka('Тест', '2021', 'movie', False, 123)[1], item)
+            self.assertEqual(api.lookup_rezka('Тест', '2021', 'tv', False, 123), (None, None))
+            self.assertEqual((main.call_count, search.call_count, frame.call_count), (1, 2, 1))
+
+    def test_existing_catalog_search_does_not_return_a_trailer_or_wrong_type(self):
+        with patch.object(api, 'rezka_search', return_value=[
+            {'year': '2008', 'isSeries': False, 'url': 'https://first.example/film'},
+        ]), patch.object(api, 'fetch_text') as lookup:
+            self.assertEqual(api.rezka_resolve('Сериал', '2008', 'tv'), (None, None))
+            lookup.assert_not_called()
 
     def test_unlabeled_episodes_are_detected_individually(self):
         html = '''<script>const playlist = {seasons: [
@@ -249,6 +302,51 @@ class QueryAuthTests(unittest.TestCase):
                            values={'user_id': self.admin['id'], 'title': 'x'})
         self.assertEqual(status, 200)
 
+    def test_hidden_curated_lists_are_only_visible_in_admin_data(self):
+        for active in (False, True):
+            self.q(self.admin, table='curated_lists', action='insert', values={'is_active': active})
+        self.assertEqual(self.q(self.admin, table='curated_lists')[1]['count'], 2)
+        self.assertEqual(self.q(self.alice, table='curated_lists', select='is_active')[1],
+                         {'data': [{'is_active': True}], 'count': 1})
+
+    def test_inbox_follows_friend_actions_and_is_owned_by_the_recipient(self):
+        def inbox(user):
+            return self.q(user, table='notifications')[1]['data']
+        invitation = {'friend_id': self.bob['id']}
+        status, res = self.q(self.alice, table='friendships', action='insert', values=invitation)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.q(self.alice, table='friendships', action='insert', values=invitation)[0], 409)
+        self.assertEqual(inbox(self.alice), [])
+        notice, = inbox(self.bob)
+        self.assertEqual((notice['type'], notice['body'], notice['is_read']), ('friend_request', 'alice', False))
+        fields = [{'op': 'eq', 'key': 'id', 'value': notice['id']}]
+        for user, expected in ((self.alice, 403), (self.bob, 200)):
+            status, _ = self.q(user, table='notifications', action='update', filters=fields, values={'is_read': True})
+            self.assertEqual(status, expected)
+        self.assertTrue(inbox(self.bob)[0]['is_read'])
+        self.assertEqual(self.q(self.bob, table='notifications', action='update', filters=fields, values={'title': 'x'})[0], 400)
+        self.assertEqual(self.q(self.alice, table='notifications', action='insert', values={'user_id': self.bob['id']})[0], 403)
+        status, _ = self.q(self.bob, table='friendships', action='update', values={'status': 'accepted'},
+                           filters=[{'op': 'eq', 'key': 'id', 'value': res['data'][0]['id']}])
+        self.assertEqual(status, 200)
+        self.assertEqual(inbox(self.alice)[0]['type'], 'friend_accepted')
+
+    def test_review_notice_targets_the_author_without_comment_text_or_self_notifications(self):
+        _, res = self.q(self.bob, table='reviews', action='insert', values={'movie_id': '41', 'media_type': 'tv'})
+        for user in (self.bob, self.alice):
+            self.q(user, table='review_comments', action='insert',
+                   values={'review_id': res['data'][0]['id'], 'content': 'spoiler'})
+        notice, = self.q(self.bob, table='notifications')[1]['data']
+        self.assertEqual(notice['data'], {'movie_id': '41', 'media_type': 'tv'})
+        self.assertNotIn('spoiler', str(notice))
+        self.assertEqual(self.q(self.alice, table='notifications')[1]['count'], 0)
+
+    def test_inbox_is_rolled_back_with_failed_batch(self):
+        status, _ = self.q(self.alice, table='friendships', action='insert',
+                           values=[{'friend_id': self.bob['id']}, {'friend_id': self.alice['id']}])
+        self.assertEqual(status, 400)
+        self.assertEqual(self.q(self.bob, table='notifications')[1]['count'], 0)
+
     def test_new_profile_status_is_server_decided(self):
         api.WHITELIST_ENABLED = True
         mallory = {'id': str(uuid.uuid4()), 'email': 'mallory@example.com'}
@@ -263,8 +361,9 @@ class QueryAuthTests(unittest.TestCase):
         self.assertFalse(saved['is_admin'])
 
     def test_upsert_conflict_respects_ownership(self):
-        self.q(self.alice, table='review_reactions', action='insert',
-               values={'user_id': self.alice['id'], 'review_id': 'r1', 'type': 'like'})
+        self.q(self.alice, table='reviews', action='insert', values={'id': 'r1', 'movie_id': '42'})
+        self.assertEqual(self.q(self.alice, table='review_reactions', action='insert',
+                                values={'user_id': self.alice['id'], 'review_id': 'r1', 'type': 'like'})[0], 200)
         # bob upserting with alice's conflict keys must not steal her row
         status, _ = self.q(self.bob, table='review_reactions', action='upsert',
                            values={'user_id': self.alice['id'], 'review_id': 'r1', 'type': 'dislike'},
@@ -285,9 +384,195 @@ class QueryAuthTests(unittest.TestCase):
         self.assertEqual(row['profiles']['username'], 'alice')
         self.assertEqual(row['review_comments'], [{'count': 1}])
 
+    def test_vote_totals_are_distinct_persisted_and_viewer_specific(self):
+        self.q(self.alice, table='reviews', action='insert',
+               values={'id': 'r', 'movie_id': '7', 'likes_count': 100, 'my_reaction': 'dislike'})
+        for user in [self.alice, self.bob, self.bob]:
+            self.assertEqual(self.q(user, table='review_reactions', action='insert',
+                                    values={'review_id': 'r', 'type': 'like'})[0], 200)
+        self.assertEqual(len(api.load_rows(self.c, 'review_reactions')), 2)
+        def counts(user):
+            row = self.q(user, table='reviews')[1]['data'][0]
+            return row['likes_count'], row['my_reaction']
+        self.assertEqual(counts(self.alice), (2, 'like'))
+        self.assertEqual(counts(self.admin), (2, None))
+        self.q(self.bob, table='review_reactions', action='upsert', onConflict='user_id,review_id',
+               values={'review_id': 'r', 'type': 'dislike'})
+        self.assertEqual(counts(self.bob), (1, 'dislike'))
+        self.assertEqual(self.q(self.alice, table='review_reactions')[1]['count'], 1)
+        self.q(self.alice, table='review_reactions', action='delete',
+               filters=[{'op': 'eq', 'key': 'user_id', 'value': self.alice['id']}])
+        self.assertEqual(counts(self.alice), (0, None))
+
+    def test_comments_follow_review_visibility_and_vote_count(self):
+        self.q(self.alice, table='reviews', action='insert', values={'id': 'r', 'movie_id': '42'})
+        self.q(self.bob, table='review_comments', action='insert',
+               values={'id': 'c1', 'review_id': 'r', 'content': 'test'})
+        for _ in range(2):
+            self.q(self.alice, table='review_comment_likes', action='insert', values={'comment_id': 'c1'})
+        alice = self.q(self.alice, table='review_comments')[1]['data'][0]
+        bob = self.q(self.bob, table='review_comments', select='*,review_comment_likes(user_id)')[1]['data'][0]
+        self.assertEqual((alice['likes_count'], alice['my_reaction']), (1, 'like'))
+        self.assertEqual((bob['likes_count'], bob['my_reaction'], bob['review_comment_likes']), (1, None, []))
+        self.q(self.alice, table='profiles', action='update', values={'hidden_items': ['42']},
+               filters=[{'op': 'eq', 'key': 'id', 'value': self.alice['id']}])
+        self.assertEqual(self.q(self.bob, table='review_comments')[1]['count'], 0)
+        self.assertEqual(self.q(self.alice, table='review_comments')[1]['count'], 1)
+        self.assertEqual(self.q(self.bob, table='review_comment_likes', action='insert',
+                                values={'comment_id': 'c1'})[0], 404)
+        self.assertEqual(self.q(self.bob, table='review_comments', action='insert',
+                                values={'review_id': 'r', 'content': 'test2'})[0], 404)
+
+    def test_request_defaults_to_pending_then_only_recipient_can_accept(self):
+        for supplied in ({}, {'status': 'accepted'}):
+            self.c.execute("delete from rows where table_name='friendships'")
+            status, res = self.q(self.alice, table='friendships', action='insert',
+                                 values={'friend_id': self.bob['id'], **supplied})
+            self.assertEqual((status, res['data'][0]['status']), (200, 'pending'))
+            change = dict(table='friendships', action='update', values={'status': 'accepted'},
+                          filters=[{'op': 'eq', 'key': 'id', 'value': res['data'][0]['id']}])
+            self.assertEqual(self.q(self.alice, **change)[0], 403)
+            self.assertEqual(self.q(self.bob, **change)[0], 200)
+            self.assertEqual(self.q(self.bob, table='friendships', action='insert',
+                                    values={'friend_id': self.alice['id']})[0], 409)
+            self.assertEqual(self.q(self.admin, table='friendships')[1]['count'], 0)
+
+    def test_pending_can_only_refresh_their_own_profile(self):
+        visitor = make_user(self.c, 'visitor@example.com', status='pending')
+        _, res = self.q(visitor, table='profiles')
+        self.assertEqual([x['id'] for x in res['data']], [visitor['id']])
+        self.assertEqual(self.q(visitor, table='reviews')[0], 403)
+        self.assertEqual(self.q(visitor, table='favorites', action='insert', values={'item_id': '2'})[0], 403)
+        self.assertEqual(self.q(visitor, table='profiles', action='insert', values={})[0], 409)
+        self.assertEqual(api.get_profile(self.c, visitor['id'])['status'], 'pending')
+
+    def test_friend_view_filters_before_count_and_hides_private_profile_fields(self):
+        uid = self.bob['id']
+        p = api.get_profile(self.c, uid)
+        api.upsert_row(self.c, 'profiles', {**p, 'cover_url': 'pic', 'hidden_items': ['2', 'm:hide'],
+                                          'manga_reading': [{'dir': 'hide'}, {'dir': 'show'}],
+                                          'manga_state': {'seconds': 5}})
+        for table in ('favorites', 'history', 'reviews'):
+            for i in ('2', '3'):
+                api.upsert_row(self.c, table, {'user_id': uid, 'item_id': i, 'movie_id': i})
+        profile = dict(table='profiles', filters=[{'op': 'eq', 'key': 'id', 'value': uid}])
+        self.assertEqual(self.q(self.alice, table='favorites')[1]['count'], 0)
+        self.assertNotIn('cover_url', self.q(self.alice, **profile)[1]['data'][0])
+        api.upsert_row(self.c, 'friendships', {'user_id': uid, 'friend_id': self.alice['id'], 'status': 'accepted'})
+        other = self.q(self.alice, **profile)[1]['data'][0]
+        self.assertTrue({'hidden_items', 'manga_state', 'email'}.isdisjoint(other))
+        self.assertEqual(other['manga_reading'], [{'dir': 'show'}])
+        self.assertEqual(other['cover_url'], 'pic')
+        for table in ('favorites', 'history', 'reviews'):
+            _, res = self.q(self.alice, table=table, limit=1,
+                            select='item_id, profiles:user_id(username,email,hidden_items)')
+            self.assertEqual(res, {'data': [{'item_id': '3', 'profiles': {'username': 'bob'}}], 'count': 1})
+            self.assertEqual(self.q(self.bob, table=table, head=True)[1], {'data': [], 'count': 2})
+
+    def test_visibility_preserves_other_titles_across_overlapping_sessions_and_legacy_ids(self):
+        uid = self.bob['id']
+        filters = [{'op': 'eq', 'key': 'id', 'value': uid}]
+        def change(key, hidden):
+            return self.q(self.bob, table='profiles', action='update',
+                          values={'hidden_change': {'key': key, 'hidden': hidden}},
+                          filters=filters, select='hidden_items')
+        api.upsert_row(self.c, 'friendships', {'user_id': uid, 'friend_id': self.alice['id'], 'status': 'accepted'})
+        for table in ('history', 'reviews', 'favorites'):
+            for kind in ('movie', 'tv'):
+                api.upsert_row(self.c, table, {'user_id': uid, 'media_type': kind, 'item_id': '8', 'movie_id': '8'})
+        self.q(self.bob, table='profiles', action='update', filters=filters, values={'hidden_items': [8, 'm:old']})
+        self.assertEqual(self.q(self.alice, table='history')[1]['count'], 0)
+        self.assertEqual(change('movie:8', False)[1]['data'], [{'hidden_items': ['m:old', 'tv:8']}])
+        for table in ('history', 'reviews', 'favorites'):
+            visible = self.q(self.alice, table=table, select='media_type')[1]
+            self.assertEqual(visible, {'data': [{'media_type': 'movie'}], 'count': 1})
+        change('m:new', True)
+        change('movie:8', True)
+        change('movie:8', True)
+        self.assertEqual(change('tv:8', False)[1]['data'], [{'hidden_items': ['m:new', 'm:old', 'movie:8']}])
+        self.assertEqual(self.q(self.alice, table='reviews', select='media_type')[1]['data'], [{'media_type': 'tv'}])
+        self.assertEqual(change('8', True)[0], 400)
+        self.assertEqual(change('tv:8', 'false')[0], 400)
+        self.assertEqual(api.get_profile(self.c, uid)['hidden_items'], ['m:new', 'm:old', 'movie:8'])
+
+    def test_private_tables_are_scoped_even_for_friends(self):
+        api.upsert_row(self.c, 'friendships',
+                       {'user_id': self.bob['id'], 'friend_id': self.alice['id'], 'status': 'accepted'})
+        for table in ('watch_progress', 'user_library', 'watchlist', 'user_collections', 'notifications'):
+            api.upsert_row(self.c, table, {'user_id': self.bob['id']})
+            self.assertEqual(self.q(self.alice, table=table)[1], {'data': [], 'count': 0})
+            self.assertEqual(self.q(self.bob, table=table)[1]['count'], 1)
+
+    def test_friend_directory_read_returns_only_requested_columns(self):
+        for user in (self.alice, self.bob):
+            p = api.get_profile(self.c, user['id'])
+            api.upsert_row(self.c, 'profiles', {**p, 'avatar_url': 'a', 'cover_url': 'x' * 20000})
+        filters = [{'op': 'in', 'key': 'id', 'value': [self.alice['id'], self.bob['id']]}]
+        status, res = self.q(self.alice, table='profiles', select='id, username, avatar_url', filters=filters)
+        self.assertEqual((status, res['count']), (200, 2))
+        for row in res['data']:
+            self.assertEqual(set(row), {'id', 'username', 'avatar_url'})
+        self.assertLess(len(str(res)), 400)
+        filters[0]['value'] = []
+        self.assertEqual(self.q(self.alice, table='profiles', filters=filters)[1]['count'], 0)
+
+    def test_directory_and_comments_defer_pictures_without_full_profile_reads(self):
+        p = api.get_profile(self.c, self.alice['id'])
+        api.upsert_row(self.c, 'profiles', {**p, 'avatar_url': 'x' * 400000})
+        self.q(self.alice, table='reviews', action='insert', values={'movie_id': '17'})
+        with patch.object(api, 'get_profile', side_effect=AssertionError('full profile read')):
+            _, res = self.q(self.bob, table='profiles', select='id, username, tag, has_avatar',
+                            filters=[{'op': 'in', 'key': 'id', 'value': [self.alice['id']]}])
+            self.assertEqual(res['count'], 1)
+            self.assertTrue(res['data'][0]['has_avatar'])
+            self.assertEqual(set(res['data'][0]), set(api.DIRECTORY_FIELDS))
+            _, rev = self.q(self.bob, table='reviews', select='profiles(id, username, tag, has_avatar)')
+            self.assertEqual(rev['data'][0]['profiles'], res['data'][0])
+
+    def test_batched_reads_preserve_counts_visibility_and_errors(self):
+        for owner in [self.alice, self.bob]:
+            self.q(owner, table='history', action='insert', values={'item_id': '1'})
+        queries = [{'action': 'select', 'table': 'history', 'select': 'user_id', 'limit': 1},
+                   {'action': 'select', 'table': 'missing'},
+                   {'action': 'select', 'table': 'favorites', 'head': True}]
+        status, group = self.q(self.alice, action='read_many', queries=queries)
+        self.assertEqual(status, 200)
+        self.assertEqual(group['data'][0], {'data': [{'user_id': self.alice['id']}], 'count': 1})
+        self.assertEqual(group['data'][1]['status'], 400)
+        self.assertEqual(group['data'][2], {'data': [], 'count': 0})
+        visitor = make_user(self.c, 'newmember@example.com', status='pending')
+        self.assertEqual(self.q(visitor, action='read_many', queries=queries)[1]['data'][0]['status'], 403)
+
+    def test_read_group_cannot_contain_writes_nested_groups_or_oversized_images(self):
+        for q in [[], [{'table': 'history', 'action': 'delete'}], [{'table': 'profiles', 'action': 'select'}],
+                  [{'action': 'read_many'}], [{'action': 'select', 'table': 'favorites'}] * 13]:
+            self.assertEqual(self.q(self.alice, action='read_many', queries=q)[0], 400)
+
+    def test_batch_writes_are_atomic_and_keep_original_ownership(self):
+        status, _ = self.q(self.alice, table='watchlist', action='insert',
+                           values=[{'item_id': '1'}, {'item_id': '2', 'user_id': self.bob['id']}])
+        self.assertEqual(status, 403)
+        self.assertFalse(api.load_rows(self.c, 'watchlist'))
+        row = api.upsert_row(self.c, 'watchlist', {'user_id': self.alice['id'], 'item_id': '3'})
+        self.assertEqual(self.q(self.bob, table='watchlist', action='insert',
+                                values={'id': row['id'], 'item_id': '4'})[0], 409)
+        self.q(self.alice, table='watchlist', action='update', values={'user_id': self.bob['id']})
+        self.assertEqual(api.load_rows(self.c, 'watchlist'), [row])
+
+    def test_upsert_history_persists_episode_and_keeps_movie_with_same_id(self):
+        for kind, episode in [('movie', None), ('tv', 3), ('tv', 4)]:
+            values = {'user_id': self.alice['id'], 'media_type': kind, 'item_id': '25', 'last_episode': episode}
+            status, _ = self.q(self.alice, table='history', action='upsert', values=values,
+                               onConflict='user_id,item_id,media_type')
+            self.assertEqual(status, 200)
+        result = self.q(self.alice, table='history', select='media_type,last_episode')[1]
+        self.assertEqual(result['count'], 2)
+        self.assertCountEqual(result['data'], [{'media_type': 'movie', 'last_episode': None},
+                                               {'media_type': 'tv', 'last_episode': 4}])
+
     def test_select_embed_alias_join(self):
-        _, payload = self.q(self.alice, table='friendships', action='insert',
-                            values={'user_id': self.alice['id'], 'friend_id': self.bob['id'], 'status': 'accepted'})
+        api.upsert_row(self.c, 'friendships',
+                       {'user_id': self.alice['id'], 'friend_id': self.bob['id'], 'status': 'accepted'})
         status, payload = self.q(self.alice, table='friendships', action='select',
                                  select='*, friend:friend_id(id, username, tag, avatar_url), user:user_id(id, username, tag, avatar_url)',
                                  filters=[{'op': 'eq', 'key': 'status', 'value': 'accepted'}])
@@ -298,6 +583,20 @@ class QueryAuthTests(unittest.TestCase):
 
 
 class SessionTests(unittest.TestCase):
+    def test_closed_browser_connection_does_not_trigger_a_second_response(self):
+        for disconnect in (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            with self.subTest(disconnect=disconnect):
+                h = object.__new__(api.Handler)
+                h.headers = {}
+                h.send_response = Mock()
+                h.send_header = Mock()
+                h.end_headers = Mock()
+                h.wfile = Mock()
+                h.wfile.write.side_effect = disconnect()
+                h._send(200, {'ok': True})
+                self.assertTrue(h.close_connection)
+                h.send_response.assert_called_once_with(200)
+
     def setUp(self):
         api.init_db()
         self.c = api.db()
@@ -322,7 +621,7 @@ class SessionTests(unittest.TestCase):
         observed = []
 
         def observe(status, payload):
-            with api.db() as reader:
+            with closing(api.db()) as reader:
                 if 'session' in payload:
                     handler.headers['Authorization'] = 'Bearer ' + payload['session']['access_token']
                 registered = reader.execute('select 1 from users where email=?', (credentials['email'],)).fetchone()
@@ -398,7 +697,7 @@ class TelegramTests(unittest.TestCase):
 
     def setUp(self):
         api.init_db()
-        with api.db() as c:
+        with closing(api.db()) as c, c:
             c.execute('delete from users')
             self.owner = make_user(c, 'member@example.com')
             self.token = api.make_session(c, self.owner['id'])
@@ -484,7 +783,7 @@ class TelegramTests(unittest.TestCase):
         self.assertEqual(self.post(self.proof())[1]['user'], registered['user'])
 
     def test_migrate_old_link_and_confirm_same_telegram_only(self):
-        with api.db() as c:
+        with closing(api.db()) as c, c:
             c.execute('drop table telegram_links')
             c.execute('create table telegram_links(subject text primary key not null, user_id text unique not null references users(id) on delete cascade)')
             c.execute('insert into telegram_links values(?,?)', ('9000000000000000123', self.owner['id']))
@@ -532,7 +831,7 @@ class TelegramTests(unittest.TestCase):
         self.assertNotIn('admin@example.com', str(result))
         self.assertEqual(self.post(self.proof())[1]['user'], result['user'])
         self.assertEqual(self.post(self.proof('signup'))[0], 409)
-        with api.db() as c:
+        with closing(api.db()) as c, c:
             self.assertEqual(c.execute('select count(*) from users').fetchone()[0], 3)
 
     def test_invalid_proofs_never_sign_up(self):
@@ -545,7 +844,7 @@ class TelegramTests(unittest.TestCase):
         proof = self.proof('signup')
         with patch.object(api.time, 'monotonic', return_value=api.time.monotonic() + 601):
             self.assertEqual(self.post(proof)[0], 401)
-        with api.db() as c:
+        with closing(api.db()) as c, c:
             self.assertEqual(c.execute('select count(*) from users').fetchone()[0], 2)
             self.assertEqual(c.execute('select count(*) from telegram_links').fetchone()[0], 0)
 

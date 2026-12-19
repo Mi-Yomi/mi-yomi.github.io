@@ -1,3 +1,5 @@
+import ReviewPoster from '../common/ReviewPoster.jsx';
+import UserAvatar from '../common/UserAvatar.jsx';
 import { useApp } from '../../context/AppContext.jsx';
 import { I } from '../../lib/icons.jsx';
 import Card from '../common/Card.jsx';
@@ -15,7 +17,6 @@ export default function FriendProfileView() {
     openDetails,
     openManga,
     mangaEnabled,
-    IMG,
   } = useApp();
 
   // Items the friend chose to hide from friends (keys: String(item_id) | "m:{slug}").
@@ -41,13 +42,10 @@ export default function FriendProfileView() {
             <div className="profile-cover" style={{ backgroundImage: friendData.profile?.cover_url ? `url(${friendData.profile.cover_url})` : '' }}></div>
             <div className="profile-user">
                 <div className="profile-avatar-wrap">
-                    {viewingFriend.avatar_url || friendData.profile?.avatar_url ?
-                        <img src={viewingFriend.avatar_url || friendData.profile?.avatar_url} className="profile-avatar" alt="Аватар друга" /> :
-                        <div className="profile-avatar-placeholder">{viewingFriend.username?.[0]?.toUpperCase()}</div>
-                    }
+                    <UserAvatar profile={viewingFriend} className="profile-avatar-placeholder" />
                 </div>
                 <div className="profile-info">
-                    <div className="profile-name">{viewingFriend.username}</div>
+                    <h1 className="profile-name">{viewingFriend.username}</h1>
                     <div className="profile-tag">#{viewingFriend.tag}</div>
                 </div>
             </div>
@@ -99,8 +97,9 @@ export default function FriendProfileView() {
                         const rCls = r.rating >= 7 ? 'high' : r.rating >= 5 ? 'mid' : 'low';
                         return (
                             <div key={r.id || r.created_at} className="friend-review-card">
-                                <div className="friend-review-top" onClick={() => openDetails({ id: r.movie_id || r.item_id }, r.media_type || 'movie')}>
-                                    {r.poster_path ? <img className="friend-review-poster" src={`${IMG}${r.poster_path}`} alt="" /> : <div className="friend-review-poster-ph">{I.film}</div>}
+                                <div className="friend-review-top">
+                                    <button className="card-open" aria-label={'Открыть ' + r.title} onClick={() => openDetails({ id: r.movie_id || r.item_id }, r.media_type || 'movie')} />
+                                    <ReviewPoster review={r} favorites={favorites} history={history} />
                                     <div className="friend-review-info">
                                         <div className="friend-review-title">{r.title}</div>
                                         <div className="friend-review-year">{r.media_type === 'tv' ? 'Сериал' : 'Фильм'} {r.release_date ? `• ${r.release_date.split('-')[0]}` : ''}</div>
@@ -108,7 +107,7 @@ export default function FriendProfileView() {
                                     </div>
                                 </div>
                                 <div className="friend-review-body">{r.content}</div>
-                                <div className="friend-review-action" onClick={() => openDetails({ id: r.movie_id || r.item_id }, r.media_type || 'movie')}>{I.play} Посмотреть самому</div>
+                                <button className="friend-review-action" onClick={() => openDetails({ id: r.movie_id || r.item_id }, r.media_type || 'movie')}>{I.play} Посмотреть самому</button>
                             </div>
                         );
                     })
@@ -117,7 +116,8 @@ export default function FriendProfileView() {
             {ft === 'manga' && (
                 <div className="manga-grid">
                     {manga.map((m) => (
-                        <div key={m.dir} className="manga-card" role="button" onClick={() => openManga({ dir: m.dir, title: m.title, cover: m.cover })}>
+                        <div key={m.dir} className="manga-card">
+                            <button className="card-open" aria-label={'Открыть ' + m.title} onClick={() => openManga({ dir: m.dir, title: m.title, cover: m.cover })} />
                             <div className="manga-card-poster">
                                 {m.cover
                                     ? <img src={m.cover} alt={m.title} loading="lazy" referrerPolicy="origin" />

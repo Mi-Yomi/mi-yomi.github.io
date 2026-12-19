@@ -1,4 +1,6 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+export function sameTitle(row, id, type = 'movie') {
+    return String(row.item_id) === String(id) && (row.media_type || 'movie') === type;
+}
 
 /**
  * Avatars and covers are stored inline in the profile row as data: URIs (or as
@@ -39,19 +41,6 @@ export const formatWatchTime = (seconds) => {
     return `${m}:${String(s).padStart(2, '0')}`;
 };
 
-export const getStoredProgress = async (itemId) => {
-    try {
-        const raw = await AsyncStorage.getItem(`hades_progress_${itemId}`);
-        return raw ? JSON.parse(raw) : null;
-    } catch { return null; }
-};
-
-export const saveStoredProgress = async (itemId, time, duration) => {
-    try {
-        await AsyncStorage.setItem(`hades_progress_${itemId}`, JSON.stringify({ time: Math.floor(time), duration: Math.floor(duration || 0), ts: Date.now() }));
-    } catch {}
-};
-
 export const HOME_GENRES = [
     { id: 'all', label: 'Все' }, { id: '28', label: 'Экшн' }, { id: '35', label: 'Комедия' },
     { id: '18', label: 'Драма' }, { id: '27', label: 'Хоррор' }, { id: '878', label: 'Фантастика' },
@@ -70,11 +59,6 @@ export const ANIME_GENRES = [
     { id: 'fantasy', label: 'Фэнтези' }, { id: 'comedy', label: 'Комедия' }, { id: 'drama', label: 'Драма' },
 ];
 
-export const MOOD_MAP = {
-    fun: { genres: '35,10751', label: 'Весёлое' }, scary: { genres: '27,53', label: 'Страшное' },
-    sad: { genres: '18,10749', label: 'Грустное' }, tense: { genres: '28,53,80', label: 'Напряжённое' },
-    romantic: { genres: '10749,35', label: 'Романтика' }, epic: { genres: '12,14,878', label: 'Эпик' },
-};
 
 export const GENRE_NAMES = {
     28: 'Экшн', 35: 'Комедия', 18: 'Драма', 27: 'Хоррор', 878: 'Фантастика',
@@ -85,14 +69,6 @@ export const GENRE_NAMES = {
 
 export const ANIME_GENRE_MAP = { action: 28, romance: 10749, fantasy: 14, comedy: 35, drama: 18 };
 
-export const LIBRARY_STATUSES = [
-    { id: 'watching', label: 'Смотрю', icon: '▶️', color: '#00c853' },
-    { id: 'planned', label: 'Буду смотреть', icon: '🔖', color: '#ffd700' },
-    { id: 'completed', label: 'Просмотрено', icon: '✅', color: '#2196f3' },
-    { id: 'on_hold', label: 'Отложено', icon: '⏸️', color: '#ff9800' },
-    { id: 'dropped', label: 'Брошено', icon: '🚫', color: '#e50914' },
-];
-
 export const FALLBACK_SOURCES = [
     { id: 'vidlink', name: 'VidLink', icon: '🔗', getUrl: (id, type, s, e) => type === 'tv' ? `https://vidlink.pro/tv/${id}/${s}/${e}` : `https://vidlink.pro/movie/${id}` },
     { id: 'smashy', name: 'Smashy', icon: '💥', getUrl: (id, type, s, e) => type === 'tv' ? `https://player.smashy.stream/tv/${id}?s=${s}&e=${e}` : `https://player.smashy.stream/movie/${id}` },
@@ -101,5 +77,3 @@ export const FALLBACK_SOURCES = [
     { id: 'multi', name: 'Multi', icon: '🌍', getUrl: (id, type, s, e) => { let u = `https://multiembed.mov/?video_id=${id}&tmdb=1`; if (type === 'tv') u += `&s=${s}&e=${e}`; return u; } },
     { id: 'nontongo', name: 'Nonto', icon: '🎭', getUrl: (id, type, s, e) => type === 'tv' ? `https://www.nontongo.win/embed/tv/${id}/${s}/${e}` : `https://www.nontongo.win/embed/movie/${id}` },
 ];
-
-export const isRuSource = (name) => ['Collaps', 'Alloha', 'Kodik'].includes(name);

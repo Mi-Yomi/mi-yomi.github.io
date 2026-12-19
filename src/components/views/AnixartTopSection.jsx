@@ -52,7 +52,8 @@ export default function AnixartTopSection() {
             </div>
             <ScrollRow className={opening ? 'is-opening' : ''}>
                 {items.map(rel => (
-                    <div key={rel.id} className="card card-visible" onClick={() => openAnime(rel)} role="button">
+                    <div key={rel.id} className="card card-visible">
+                        <button className="card-open" disabled={!!opening} onClick={() => openAnime(rel)} aria-label={'Открыть ' + rel.title_ru} />
                         <div className="card-poster-wrap">
                             <img className="card-poster loaded" src={rel.image} alt={rel.title_ru} loading="lazy" decoding="async" />
                             {rel.grade > 0 && <div className="card-rating rating-green">{I.star} {rel.grade.toFixed(1)}</div>}

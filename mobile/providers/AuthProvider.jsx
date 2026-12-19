@@ -1,6 +1,6 @@
-import { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
+import { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { Alert } from 'react-native';
 import { supabase } from '../lib/supabase';
-import { ADMIN_USERNAME, ADMIN_TAG, ADMIN_EMAIL } from '../lib/config';
 
 const AuthContext = createContext(null);
 
@@ -8,65 +8,85 @@ export function AuthProvider({ children }) {
     const [user, setUser] = useState(null);
     const [userProfile, setUserProfile] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [sessionError, setSessionError] = useState(false);
+    const version = useRef(0);
+    const nextVersion = useCallback(() => ++version.current, []);
 
-    const isAdmin = userProfile?.is_admin === true || (userProfile?.username === ADMIN_USERNAME && userProfile?.tag === ADMIN_TAG) || (ADMIN_EMAIL && user?.email === ADMIN_EMAIL);
-    const userApproved = useMemo(() => {
-        if (!userProfile) return false;
-        if (isAdmin) return true;
-        if (!userProfile.status) return true;
-        return userProfile.status === 'approved';
-    }, [userProfile, isAdmin]);
+    const isAdmin = userProfile?.is_admin === true;
+    const userApproved = Boolean(user && userProfile?.id === user.id &&
+        (isAdmin || !userProfile.status || userProfile.status === 'approved'));
+
+    const loadProfile = useCallback(async (userId) => {
+        const current = version.current;
+        const { data, error } = await supabase.from('profiles').select('*').eq('id', userId).single();
+        if (current !== version.current) return;
+        if (error || data?.id !== userId) {
+            setSessionError(true);
+        } else {
+            setSessionError(false);
+            setUserProfile(data);
+        }
+    }, []);
+
+    const applySession = useCallback(async (session) => {
+        const current = nextVersion();
+        const account = session?.user;
+        const profile = account && session.profile?.id === account.id ? session.profile : null;
+        setSessionError(false);
+        setUser(account || null);
+        setUserProfile(profile);
+        if (account && !profile) {
+            setLoading(true);
+            await loadProfile(account.id);
+            if (current !== version.current) return;
+        }
+        setLoading(false);
+        if (profile && session.deferred_images?.length) {
+            const { data } = await supabase.from('profiles').select('id,avatar_url,cover_url').eq('id', account.id).single();
+            if (current !== version.current || data?.id !== account.id) return;
+            setUserProfile(prev => prev && { ...prev, avatar_url: data.avatar_url, cover_url: data.cover_url });
+        }
+    }, [loadProfile, nextVersion]);
+
+    const restoreSession = useCallback(async () => {
+        const current = nextVersion();
+        setLoading(true);
+        const { data, error } = await supabase.auth.getSession();
+        if (current !== version.current) return;
+        if (error) {
+            setSessionError(true);
+            setLoading(false);
+        } else {
+            await applySession(data.session);
+        }
+    }, [applySession, nextVersion]);
 
     useEffect(() => {
-        supabase.auth.getSession().then(({ data: { session } }) => {
-            if (session?.user) {
-                setUser(session.user);
-                setLoading(false);
-                loadProfile(session.user.id, session.user.email);
-            } else {
-                setLoading(false);
-            }
-        });
-        const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-            if (session?.user) {
-                setUser(session.user);
-                setLoading(false);
-                loadProfile(session.user.id, session.user.email);
-            } else {
-                setUser(null);
-                setUserProfile(null);
-                setLoading(false);
-            }
-        });
-        return () => subscription.unsubscribe();
-    }, []);
+        const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => applySession(session));
+        restoreSession();
+        return () => {
+            nextVersion();
+            subscription.unsubscribe();
+        };
+    }, [applySession, restoreSession, nextVersion]);
 
-    const loadProfile = useCallback(async (userId, email) => {
-        let { data } = await supabase.from('profiles').select('*').eq('id', userId).single();
-        if (!data) {
-            const username = email ? email.split('@')[0] : 'User';
-            const tag = Math.floor(1000 + Math.random() * 9000).toString();
-            const { data: np } = await supabase.from('profiles').insert({ id: userId, email, username, tag, status: 'pending' }).select().single();
-            data = np;
-        }
-        if (data) setUserProfile(data);
-    }, []);
-
-    const logout = useCallback(async () => {
-        await supabase.auth.signOut();
-        setUser(null);
-        setUserProfile(null);
-    }, []);
+    const logout = useCallback(() => supabase.auth.signOut(), []);
 
     const updateUsername = useCallback(async (username) => {
-        if (!user || !username?.trim()) return;
-        await supabase.from('profiles').update({ username: username.trim() }).eq('id', user.id);
-        setUserProfile(prev => ({ ...prev, username: username.trim() }));
+        const name = username?.trim();
+        if (!user || !name) return false;
+        const { error, count } = await supabase.from('profiles').update({ username: name }).eq('id', user.id);
+        if (error || count === 0) {
+            Alert.alert('Не удалось изменить имя', 'Попробуйте ещё раз.');
+            return false;
+        }
+        setUserProfile(prev => prev?.id === user.id ? { ...prev, username: name } : prev);
+        return true;
     }, [user]);
 
     const value = useMemo(() => ({
-        user, userProfile, setUserProfile, loading, isAdmin, userApproved, logout, loadProfile, updateUsername,
-    }), [user, userProfile, loading, isAdmin, userApproved, logout, loadProfile, updateUsername]);
+        user, userProfile, loading, sessionError, restoreSession, isAdmin, userApproved, logout, loadProfile, updateUsername,
+    }), [user, userProfile, loading, sessionError, restoreSession, isAdmin, userApproved, logout, loadProfile, updateUsername]);
 
     return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

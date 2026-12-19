@@ -10,8 +10,8 @@ const sections = [
 ];
 
 export default function Navigation({ desktop = false }) {
-    const { tab, goTab, mangaEnabled, viewingFriend, detailsOpen, playerOpen, searchOpen } = useApp();
-    const hidden = !desktop && (detailsOpen || playerOpen || viewingFriend);
+    const { tab, goTab, mangaEnabled, viewingFriend, detailsOpen, mangaTitle, searchOpen } = useApp();
+    const hidden = !desktop && (detailsOpen || mangaTitle || viewingFriend);
     return (
         <nav className={desktop ? 'header-nav' : `nav ${hidden ? 'hidden' : ''}`}
             aria-label="Разделы" inert={hidden ? '' : undefined}>

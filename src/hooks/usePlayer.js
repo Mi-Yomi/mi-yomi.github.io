@@ -1,12 +1,27 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../lib/api/tmdb.js';
 import { supabase } from '../lib/api/supabase.js';
 import { FALLBACK_SOURCES, isRuSource } from '../lib/playerSources.js';
-import { getStoredProgress } from '../lib/utils.js';
+import { getStoredProgress, progressKey } from '../lib/utils.js';
+
+function playerPosition(data) {
+    let value;
+    if (data.event === 'infoDelivery') value = data.info;
+    else if (data.type === 'player' || data.type === 'player:currentTime') value = data.data;
+    else if (['time', 'timeupdate', 'progress', 'kodik_timeupdate'].includes(data.event)
+        || ['time', 'kodik_player_time_update'].includes(data.key) || data.type === 'kodik_player_time_update') {
+        value = data;
+    }
+    if (!value) return null;
+    const time = Number(value.currentTime ?? value.time ?? value.value ?? value.current ?? value.seconds ?? value.second ?? value.data);
+    const duration = Number(value.duration ?? value.total);
+    return Number.isFinite(time) ? { time, duration: Number.isFinite(duration) ? duration : 0 } : null;
+}
+
+
 
 export default function usePlayer(user, media, showToast, userApproved, isAnimeContent, animeData, addToHistory) {
     const tg = window.Telegram?.WebApp;
-    const [playerOpen, setPlayerOpen] = useState(false);
     const [playerUrl, setPlayerUrl] = useState('');
     const [currentSeason, setCurrentSeason] = useState(1);
     const [currentEpisode, setCurrentEpisode] = useState(1);
@@ -23,9 +38,9 @@ export default function usePlayer(user, media, showToast, userApproved, isAnimeC
     const skipDismissedRef = useRef(new Set());
 
     // Watch progress
-    const watchProgressRef = useRef({});
-    const progressThrottleRef = useRef(null);
     const lastProgressSaveRef = useRef(0);
+    const rutubePlaying = useRef(false);
+    const durationHint = useRef(0);
 
     // Hydrate continue-watching positions from the server once per login so the
     // list survives device switches (saveProgress has been upserting to
@@ -39,7 +54,7 @@ export default function usePlayer(user, media, showToast, userApproved, isAnimeC
         const hydrate = () => {
             lastProgressHydrateRef.current = Date.now();
             supabase.from('watch_progress')
-                .select('item_id, current_time, duration, updated_at')
+                .select('item_id, media_type, current_time, duration, updated_at, season, episode')
                 .eq('user_id', user.id)
                 .then(({ data }) => {
                     if (cancelled || !data?.length) return;
@@ -47,10 +62,13 @@ export default function usePlayer(user, media, showToast, userApproved, isAnimeC
                     for (const row of data) {
                         const ts = Date.parse(row.updated_at) || 0;
                         if (!row.current_time || row.current_time < 5) continue;
-                        const local = getStoredProgress(row.item_id);
+                        const kind = row.media_type || 'movie';
+                        const local = getStoredProgress(row.item_id, user.id, kind);
                         if ((local?.ts || 0) >= ts) continue;
                         try {
-                            localStorage.setItem(`hades_progress_${row.item_id}`, JSON.stringify({ time: row.current_time, duration: row.duration || 0, ts }));
+                            localStorage.setItem(progressKey(row.item_id, user.id, kind), JSON.stringify({
+                                time: row.current_time, duration: row.duration || 0, ts, season: row.season, episode: row.episode,
+                            }));
                             changed++;
                         } catch { /* quota */ }
                     }
@@ -67,7 +85,9 @@ export default function usePlayer(user, media, showToast, userApproved, isAnimeC
         return () => { cancelled = true; document.removeEventListener('visibilitychange', onVis); };
     }, [user]);
 
+    const skipGeneration = useRef(0);
     const loadSkipData = useCallback(async (mediaItem, type, season, episode) => {
+        const version = ++skipGeneration.current;
         setSkipSegments([]);
         setActiveSkip(null);
         skipDismissedRef.current = new Set();
@@ -90,7 +110,7 @@ export default function usePlayer(user, media, showToast, userApproved, isAnimeC
             }
             if (segments.length === 0 && type === 'tv') {
                 try {
-                    const extData = await api(`/tv/${mediaItem.id}/external_ids`);
+                    const extData = mediaItem.external_ids || await api(`/tv/${mediaItem.id}/external_ids`);
                     if (extData?.imdb_id) {
                         const controller = new AbortController();
                         const timeout = setTimeout(() => controller.abort(), 4000);
@@ -106,7 +126,7 @@ export default function usePlayer(user, media, showToast, userApproved, isAnimeC
                 } catch {}
             }
         } catch (e) { console.warn('Skip data fetch error:', e); }
-        if (segments.length > 0) setSkipSegments(segments);
+        if (version === skipGeneration.current && segments.length > 0) setSkipSegments(segments);
     }, [isAnimeContent, animeData]);
 
     const performSkip = useCallback((targetTime, segmentType) => {
@@ -147,143 +167,176 @@ export default function usePlayer(user, media, showToast, userApproved, isAnimeC
     }, [autoSkip, showToast]);
 
     const lastDbSyncRef = useRef(0);
-    const saveProgress = useCallback((itemId, currentTime, duration) => {
-        if (!itemId || !currentTime || currentTime < 5) return;
-        const progressData = { time: Math.floor(currentTime), duration: Math.floor(duration || 0), ts: Date.now() };
-        try { localStorage.setItem(`hades_progress_${itemId}`, JSON.stringify(progressData)); } catch {}
-        watchProgressRef.current[itemId] = progressData;
-        if (user && Date.now() - lastDbSyncRef.current > 30000) {
-            lastDbSyncRef.current = Date.now();
-            supabase.from('watch_progress')
-                .upsert({ user_id: user.id, item_id: String(itemId), current_time: progressData.time, duration: progressData.duration, updated_at: new Date().toISOString() }, { onConflict: 'user_id,item_id' })
-                .then(() => {}).catch(() => {});
+    const recorded = useRef('');
+    const saveProgress = useCallback((itemId, currentTime, duration, flush = false) => {
+        if (!user || !itemId || !Number.isFinite(currentTime) || currentTime < 5) return;
+        const kind = media?.media_type || 'movie';
+        const now = Date.now();
+        const prev = getStoredProgress(itemId, user.id, kind);
+        const sameEpisode = kind !== 'tv' || (prev?.season === currentSeason && prev?.episode === currentEpisode);
+        const progress = {
+            time: Math.floor(currentTime),
+            duration: Number.isFinite(duration) && duration > 0 ? Math.floor(duration) : sameEpisode ? prev?.duration || 0 : 0,
+            ts: now,
+            season: kind === 'tv' ? currentSeason : null,
+            episode: kind === 'tv' ? currentEpisode : null,
+        };
+        try { localStorage.setItem(progressKey(itemId, user.id, kind), JSON.stringify(progress)); } catch { /* quota */ }
+        setProgressVersion(v => v + 1);
+        if (flush || now - lastDbSyncRef.current >= 30000) {
+            lastDbSyncRef.current = now;
+            supabase.from('watch_progress').upsert({
+                user_id: user.id, item_id: String(itemId), media_type: kind, current_time: progress.time,
+                duration: progress.duration, updated_at: new Date(now).toISOString(), season: progress.season, episode: progress.episode,
+            }, { onConflict: 'user_id,item_id,media_type' }).then(({ error }) => {
+                if (error && lastDbSyncRef.current === now) lastDbSyncRef.current = 0;
+            });
+            return true;
         }
-    }, [user]);
+        return false;
+    }, [user, media?.media_type, currentSeason, currentEpisode]);
 
-    const clearProgress = useCallback((itemId) => {
-        try { localStorage.removeItem(`hades_progress_${itemId}`); } catch {}
-        delete watchProgressRef.current[itemId];
-        if (user) supabase.from('watch_progress').delete().eq('user_id', user.id).eq('item_id', String(itemId)).then(() => {});
-    }, [user]);
+    const clearProgress = useCallback((itemId, kind = media?.media_type || 'movie') => {
+        if (!user) return;
+        try { localStorage.removeItem(progressKey(itemId, user.id, kind)); } catch { /* unavailable */ }
+        setProgressVersion(v => v + 1);
+        supabase.from('watch_progress').delete().eq('user_id', user.id).eq('item_id', String(itemId)).eq('media_type', kind).then(() => {});
+    }, [user, media?.media_type]);
 
-    const getProgressPercent = useCallback((itemId) => {
-        const p = getStoredProgress(itemId);
-        if (!p || !p.duration || p.duration === 0) return 0;
-        return Math.min(95, Math.max(0, (p.time / p.duration) * 100));
-    }, []);
+    const getProgressPercent = useCallback((itemId, kind = media?.media_type || 'movie') => {
+        const p = getStoredProgress(itemId, user?.id, kind);
+        return p?.duration ? Math.min(100, Math.max(0, p.time / p.duration * 100)) : 0;
+    }, [user, media?.media_type]);
 
-    // The player is rendered INLINE on the details page (no separate overlay).
-    // opts.auto = true when a source is auto-selected on open — in that case we
-    // don't mark history or overwrite the user's preferred source.
-    const playSource = useCallback(async (url, sourceName, season = null, episode = null, opts = {}) => {
-        const s = season ?? currentSeason;
-        const e = episode ?? currentEpisode;
-        setPlayerUrl(url);
-        setPlayerSource(sourceName);
-        setPlayerLoaded(false);
-        setPlayerError(false);
-        loadSkipData(media, media?.media_type, s, e);
-        if (playerTimerRef.current) clearTimeout(playerTimerRef.current);
-        playerTimerRef.current = setTimeout(() => { if (!playerLoaded) setPlayerError(true); }, 15000);
-        if (!opts.auto) {
-            try { localStorage.setItem('hades_preferred_source', sourceName); } catch {}
-            setTimeout(() => {
-                if (addToHistory && media) addToHistory(media, media.media_type, media.media_type === 'tv' ? s : null, media.media_type === 'tv' ? e : null, sourceName);
-            }, 100);
-            tg?.HapticFeedback?.impactOccurred?.('medium');
-        }
-    }, [userApproved, currentSeason, currentEpisode, media, playerLoaded, showToast, tg, loadSkipData, addToHistory]);
+    const recordViewing = useCallback((season, episode, source) => {
+        if (!media || !addToHistory) return;
+        const key = [media.media_type, media.id, season, episode, source].join(':');
+        if (recorded.current === key) return;
+        recorded.current = key;
+        const tv = media.media_type === 'tv';
+        Promise.resolve(addToHistory(media, media.media_type, tv ? season : null, tv ? episode : null, source))
+            .then(ok => { if (ok === false && recorded.current === key) recorded.current = ''; });
+    }, [media, addToHistory]);
 
-    const closePlayer = useCallback(() => {
-        if (media && addToHistory) {
-            addToHistory(media, media.media_type, media.media_type === 'tv' ? currentSeason : null, media.media_type === 'tv' ? currentEpisode : null, playerSource);
-        }
-        setSkipSegments([]);
+    // Each new title starts with its own episode, time and selected provider.
+    const titleKey = media ? media.media_type + ':' + media.id : '';
+    const startSeason = media?.last_season || 1;
+    const startEpisode = media?.last_episode || 1;
+    useLayoutEffect(() => {
+        setCurrentSeason(startSeason);
+        setCurrentEpisode(startEpisode);
+        setPlayerSource('');
+        setPlayerUrl('');
         setActiveSkip(null);
-        setPlayerOpen(false);
-        tg?.HapticFeedback?.impactOccurred?.('light');
-    }, [media, currentSeason, currentEpisode, playerSource, tg, addToHistory]);
+        setSkipSegments([]);
+        recorded.current = '';
+        skipGeneration.current++;
+        lastProgressSaveRef.current = 0;
+        lastDbSyncRef.current = 0;
+    }, [titleKey, startSeason, startEpisode]);
 
-    const updatePlayerEpisode = useCallback((newSeason, newEpisode) => {
-        if (!playerOpen || !media) return;
-        if (isRuSource(playerSource)) {
-            if (addToHistory) addToHistory(media, media.media_type, newSeason, newEpisode, playerSource);
-            loadSkipData(media, media.media_type, newSeason, newEpisode);
+    const playSource = useCallback((url, name, season = currentSeason, episode = currentEpisode, opts = {}) => {
+        if (!media || !url) return;
+        let target;
+        try { target = new URL(url, window.location.origin); } catch { /* invalid source */ }
+        if (!target || target.protocol !== 'https:' || target.origin === window.location.origin || target.username || target.password) {
+            setPlayerSource(name);
+            setPlayerUrl('');
+            setPlayerError(true);
             return;
         }
-        const src = FALLBACK_SOURCES.find(s => s.name === playerSource) || FALLBACK_SOURCES[0];
-        const newUrl = src.getUrl(media.id, media.media_type, newSeason, newEpisode);
-        setPlayerUrl(newUrl);
-        if (addToHistory) addToHistory(media, media.media_type, newSeason, newEpisode, playerSource);
-    }, [playerOpen, media, playerSource, loadSkipData, addToHistory]);
+        if (name === 'RUTUBE' && target.origin === 'https://rutube.ru' && !opts.fromStart) {
+            const saved = getStoredProgress(media.id, user?.id, 'movie');
+            if (saved?.time >= 20 && saved.duration > 0 && saved.time < saved.duration * .9) {
+                target.searchParams.set('t', Math.floor(saved.time));
+            }
+        }
+        rutubePlaying.current = false;
+        durationHint.current = 0;
+        setPlayerUrl(target.href);
+        setPlayerSource(name);
+        setPlayerLoaded(false);
+        setPlayerError(false);
+        lastProgressSaveRef.current = 0;
+        lastDbSyncRef.current = 0;
+        loadSkipData(media, media.media_type, season, episode);
+        if (!opts.auto) {
+            try { localStorage.setItem('hades_preferred_source', name); } catch { /* storage disabled */ }
+            recordViewing(season, episode, name);
+            tg?.HapticFeedback?.impactOccurred?.('medium');
+        }
+    }, [currentSeason, currentEpisode, media, tg, loadSkipData, recordViewing, user?.id]);
 
-    // PostMessage listener for player progress (inline player is active whenever a URL is set)
+    const updatePlayerEpisode = useCallback((season, episode) => {
+        if (!playerUrl || !media) return;
+        const src = FALLBACK_SOURCES.find(s => s.name === playerSource);
+        if (src) {
+            playSource(src.getUrl(media.id, media.media_type, season, episode), playerSource, season, episode);
+        } else {
+            recordViewing(season, episode, playerSource);
+            loadSkipData(media, media.media_type, season, episode);
+        }
+    }, [playerUrl, media, playerSource, playSource, recordViewing, loadSkipData]);
+
+    // An open player or a paused tab is not evidence of playback.
     useEffect(() => {
         if (!playerUrl || !media) return;
-        let elapsedSeconds = 0;
-        const fallbackTimer = setInterval(() => {
-            elapsedSeconds += 5;
-            if (elapsedSeconds > 0 && elapsedSeconds % 30 === 0) {
-                const existing = getStoredProgress(media.id);
-                if (!existing || existing.ts < Date.now() - 25000) {
-                    saveProgress(media.id, elapsedSeconds, 0);
-                }
+        let lastTime = 0, lastSent = 0, length = 0;
+        const flush = () => {
+            if (lastTime >= 5 && lastTime !== lastSent && saveProgress(media.id, lastTime, length, true)) lastSent = lastTime;
+        };
+        const onVisibility = () => { if (document.hidden) flush(); };
+        const handlePlayerMessage = event => {
+            const frame = document.querySelector('.player-frame.inline iframe');
+            if (!frame?.contentWindow || event.source !== frame.contentWindow) return;
+            if (playerSource === 'RUTUBE' && event.origin !== 'https://rutube.ru') return;
+            let data = event.data;
+            if (typeof data === 'string') {
+                try { data = JSON.parse(data); } catch { return; }
             }
-        }, 5000);
-        const handlePlayerMessage = (event) => {
-            try {
-                let data = event.data;
-                if (typeof data === 'string') { try { data = JSON.parse(data); } catch { return; } }
-                if (!data || typeof data !== 'object') return;
-                let currentTime = null;
-                let duration = null;
-                if (data.event === 'time' && data.data !== undefined) currentTime = parseFloat(data.data);
-                if (data.event === 'duration' && data.data !== undefined) {
-                    const dur = parseFloat(data.data);
-                    if (dur > 0) { const prev = getStoredProgress(media.id); if (prev) saveProgress(media.id, prev.time, dur); }
-                }
-                if (data.event === 'time' || data.key === 'time') {
-                    currentTime = currentTime || parseFloat(data.time || data.value || data.current || 0);
-                    duration = parseFloat(data.duration || data.total || 0);
-                }
-                if (data.type === 'kodik_player_time_update' || data.event === 'kodik_timeupdate') {
-                    currentTime = parseFloat(data.currentTime || data.time || data.second || 0);
-                    duration = parseFloat(data.duration || data.total || 0);
-                }
-                if (data.key === 'kodik_player_time_update') currentTime = parseFloat(data.value || 0);
-                if (data.key === 'kodik_player_duration_update') {
-                    const dur = parseFloat(data.value || 0);
-                    if (dur > 0) { const prev = getStoredProgress(media.id); if (prev) saveProgress(media.id, prev.time, dur); }
-                }
-                if (data.event === 'progress' || data.event === 'timeupdate') {
-                    currentTime = currentTime || parseFloat(data.currentTime || data.time || data.seconds || 0);
-                    duration = duration || parseFloat(data.duration || data.total || 0);
-                }
-                if (data.event === 'infoDelivery' && data.info?.currentTime) {
-                    currentTime = parseFloat(data.info.currentTime);
-                    duration = parseFloat(data.info.duration || 0);
-                }
-                if (data.type === 'player' && data.data?.currentTime) {
-                    currentTime = parseFloat(data.data.currentTime);
-                    duration = parseFloat(data.data.duration || 0);
-                }
-                if (currentTime && currentTime > 3) {
-                    elapsedSeconds = Math.floor(currentTime);
-                    const now = Date.now();
-                    if (now - lastProgressSaveRef.current > 10000) {
-                        lastProgressSaveRef.current = now;
-                        saveProgress(media.id, currentTime, duration || 0);
+            if (!data || typeof data !== 'object') return;
+            if (data.type === 'player:durationChange' || data.event === 'duration' || data.key === 'kodik_player_duration_update') {
+                const seconds = Number(data.data?.duration ?? data.data ?? data.value);
+                if (Number.isFinite(seconds) && seconds > 0) durationHint.current = seconds;
+                return;
+            }
+            if (playerSource === 'RUTUBE') {
+                if (data.type === 'player:playStart') rutubePlaying.current = true;
+                if (data.type === 'player:changeState') {
+                    const state = data.data?.state;
+                    if (state === 'playing') rutubePlaying.current = true;
+                    if (['pause', 'paused', 'stop', 'stopped', 'ended'].includes(state)) {
+                        rutubePlaying.current = false;
+                        flush();
                     }
-                    checkSkipSegment(currentTime);
                 }
-            } catch {}
+                if (!rutubePlaying.current) return;
+            }
+            const pos = playerPosition(data);
+            if (!pos || pos.time <= 3) return;
+            if (pos.duration > 0) durationHint.current = pos.duration;
+            length = durationHint.current;
+            lastTime = Math.floor(pos.time);
+            const now = Date.now();
+            if (pos.time >= 5 && now - lastProgressSaveRef.current >= 10000) {
+                lastProgressSaveRef.current = now;
+                if (saveProgress(media.id, lastTime, length)) lastSent = lastTime;
+                recordViewing(currentSeason, currentEpisode, playerSource);
+            }
+            checkSkipSegment(pos.time);
         };
         window.addEventListener('message', handlePlayerMessage);
-        return () => { window.removeEventListener('message', handlePlayerMessage); clearInterval(fallbackTimer); };
-    }, [playerUrl, media, saveProgress, checkSkipSegment]);
+        window.addEventListener('pagehide', flush);
+        document.addEventListener('visibilitychange', onVisibility);
+        return () => {
+            window.removeEventListener('message', handlePlayerMessage);
+            window.removeEventListener('pagehide', flush);
+            document.removeEventListener('visibilitychange', onVisibility);
+            flush();
+        };
+    }, [playerUrl, media, saveProgress, checkSkipSegment, recordViewing, currentSeason, currentEpisode, playerSource]);
 
     return {
-        playerOpen, setPlayerOpen,
         playerUrl, setPlayerUrl,
         currentSeason, setCurrentSeason,
         currentEpisode, setCurrentEpisode,
@@ -295,10 +348,9 @@ export default function usePlayer(user, media, showToast, userApproved, isAnimeC
         activeSkip, setActiveSkip,
         autoSkip, setAutoSkip,
         playerCurrentTimeRef, skipDismissedRef,
-        watchProgressRef, progressThrottleRef, lastProgressSaveRef,
         loadSkipData, checkSkipSegment, performSkip, toggleAutoSkip,
         saveProgress, clearProgress, getProgressPercent, progressVersion,
-        playSource, closePlayer, updatePlayerEpisode,
+        playSource, updatePlayerEpisode,
         isRuSource,
     };
 }

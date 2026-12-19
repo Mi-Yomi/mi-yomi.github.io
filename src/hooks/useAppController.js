@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { IMG, BACKDROP, TMDB_KEY } from '../lib/config.js';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { IMG, BACKDROP } from '../lib/config.js';
 import { I } from '../lib/icons.jsx';
-import { supabase } from '../lib/api/supabase.js';
+import { supabase, isTemporarySession } from '../lib/api/supabase.js';
 import { FALLBACK_SOURCES, isRuSource } from '../lib/playerSources.js';
-import { getStoredProgress, formatWatchTime, pluralize, ratingColor, HOME_GENRES, TV_GENRES, ANIME_GENRES, MOOD_MAP, ANIME_GENRE_MAP } from '../lib/utils.js';
-import useAuth from './useAuth.js';
+import { getStoredProgress, formatWatchTime, pluralize, ratingColor, HOME_GENRES, TV_GENRES, ANIME_GENRES, ANIME_GENRE_MAP } from '../lib/utils.js';
 import useUI from './useUI.js';
 import useContent from './useContent.js';
 import useDetails from './useDetails.js';
@@ -14,16 +13,14 @@ import useSocial from './useSocial.js';
 import useAdmin from './useAdmin.js';
 import useLibrary from './useLibrary.js';
 import useManga from './useManga.js';
-import { useState } from 'react';
 
 /**
  * Thin orchestrator that composes domain hooks and handles cross-cutting concerns.
  * Components should migrate to useApp() context hook for narrower subscriptions.
  */
-export default function useAppController() {
-    const ui = useUI();
-    const auth = useAuth(ui.tab);
-    const content = useContent(auth.user, ui.showToast, ui.tab);
+export default function useAppController(auth, tab, setTab) {
+    const ui = useUI(tab, setTab);
+    const content = useContent(auth.userApproved ? auth.user : null, ui.showToast, ui.tab);
     const details = useDetails();
     const player = usePlayer(auth.userApproved ? auth.user : null, details.media, ui.showToast, auth.userApproved, details.isAnimeContent, details.animeData, content.addToHistory);
     const search = useSearch(auth.user?.id);
@@ -50,209 +47,106 @@ export default function useAppController() {
 
     // Only sync private lists once approval has been confirmed.
     const { loadFavorites, loadHistory, loadReviews, loadWatchlist } = content;
-    const { loadFriends, loadNotifications, loadCollections, loadMyReactions } = social;
+    const { loadFriends, loadNotifications, loadCollections } = social;
     const { loadLibrary } = lib;
     const { loadCuratedLists } = admin;
+    const { showToast } = ui;
     useEffect(() => {
         if (!auth.user || !auth.userApproved) return;
+        if (isTemporarySession()) showToast('Хранилище недоступно. После обновления войдите снова.');
         const userId = auth.user.id;
         Promise.all([
             loadFavorites(userId), loadHistory(userId), loadFriends(userId), loadLibrary(userId),
             loadReviews(userId), loadWatchlist(userId), loadCuratedLists(), loadNotifications(),
-            loadCollections(), loadMyReactions(),
+            loadCollections(),
         ]).catch(e => console.warn('[HADES] Sync failed:', e.message));
-    }, [auth.user, auth.userApproved, loadFavorites, loadHistory, loadFriends, loadLibrary,
-        loadReviews, loadWatchlist, loadCuratedLists, loadNotifications, loadCollections, loadMyReactions]);
+    }, [auth.user, auth.userApproved, showToast, loadFavorites, loadHistory, loadFriends, loadLibrary,
+        loadReviews, loadWatchlist, loadCuratedLists, loadNotifications, loadCollections]);
 
     // Deep link on first load (e.g. opened/refreshed on #movie/123 or, while
     // reading manga, #manga/{dir}/{volume}/{number} — restores the reader so a
     // reload doesn't dump the user back onto the home tab).
     useEffect(() => {
+        if (!auth.userApproved) return;
         const parts = window.location.hash.substring(1).split('/');
         if (parts[0] === 'manga') {
-            const [, dir, vol, num] = parts;
-            if (dir) {
-                ui.setTab('manga');
-                if (vol != null && num != null) manga.requestReaderRestore(dir, vol, num);
-                manga.openManga({ dir });
-            }
+            ui.setTab('manga');
+            manga.restoreManga();
             return;
         }
         const [type, id] = parts;
-        if (id) details.openDetails({ id }, type, { skipPush: true });
+        if (['movie', 'tv'].includes(type) && /^\d+$/.test(id)) details.openDetails({ id }, type, { skipPush: true });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
+    const { openDetails, closeDetails, goBackFromDetails, detailsOpen, media } = details;
+    const { searchOpen, setSearchOpen } = search;
+    const { setAddToCollectionItem } = social;
+    const { restoreManga } = manga;
+
     // Back / forward (browser button, Android hardware back, iOS edge-swipe) — close
     // details or switch to the title in the restored history entry.
-    useEffect(() => {
+    useLayoutEffect(() => {
+        if (!auth.userApproved) return;
         const onPop = () => {
+            // Dialogs belong to the title that opened them, even across Back/Forward.
+            setStatusPickerItem(null);
+            setAddToCollectionItem(null);
+            restoreManga();
             const st = window.history.state;
             const inDetails = !!(st && st.hadesDetails);
             if (!inDetails) {
-                if (details.detailsOpen) details.closeDetails();
-            } else if (!details.detailsOpen || String(details.media?.id) !== String(st.did) || details.media?.media_type !== st.dtype) {
-                details.openDetails({ id: st.did }, st.dtype, { skipPush: true });
+                if (detailsOpen) closeDetails();
+            } else if (!detailsOpen || String(media?.id) !== String(st.did) || media?.media_type !== st.dtype) {
+                openDetails({ id: st.did }, st.dtype, { skipPush: true });
             }
         };
         window.addEventListener('popstate', onPop);
         return () => window.removeEventListener('popstate', onPop);
-    }, [details.detailsOpen, details.media]);
+    }, [auth.userApproved, detailsOpen, media, openDetails, closeDetails, setAddToCollectionItem, restoreManga]);
 
-    // Load "For You" when history loads
-    useEffect(() => {
-        if (content.history.length > 0 && content.forYou.length === 0) content.loadForYou();
-    }, [content.history]);
-
-    // Lazy-load review posters
-    useEffect(() => {
-        if (content.reviews.length === 0 || ui.profileTab !== 'reviews') return;
-        const missing = content.reviews.filter(r => {
-            if (content.reviewPosters[r.movie_id]) return false;
-            const inFav = content.favorites.find(f => f.item_id === r.movie_id);
-            const inHist = content.history.find(h => h.item_id === r.movie_id);
-            return !inFav?.poster_path && !inHist?.poster_path;
-        });
-        if (missing.length === 0) return;
-        const fetchPosters = async () => {
-            const newPosters = { ...content.reviewPosters };
-            await Promise.all(missing.map(async (r) => {
-                try {
-                    const type = r.media_type === 'tv' ? 'tv' : 'movie';
-                    const res = await fetch(`https://api.themoviedb.org/3/${type}/${r.movie_id}?api_key=${TMDB_KEY}`);
-                    const d = await res.json();
-                    if (d.poster_path) newPosters[r.movie_id] = d.poster_path;
-                } catch (e) { console.warn('Failed to fetch poster:', e.message); }
-            }));
-            content.setReviewPosters(newPosters);
-        };
-        fetchPosters();
-    }, [content.reviews, ui.profileTab]);
-
-    // Hero carousel auto-cycles. Ticks are skipped while the tab is hidden so a
-    // backgrounded PWA doesn't burn battery re-rendering slides nobody sees.
-    useEffect(() => {
-        if (ui.tab !== 'home' || content.trending.length <= 1) return;
-        const max = Math.min(content.trending.length, 5);
-        const timer = setInterval(() => { if (!document.hidden) ui.setHeroIndex(prev => (prev + 1) % max); }, 7000);
-        return () => clearInterval(timer);
-    }, [ui.tab, content.trending]);
-
-    useEffect(() => {
-        const tvHero = content.tvTrending.length ? content.tvTrending : content.tvPopular;
-        if (ui.tab !== 'tv' || tvHero.length <= 1) return;
-        const max = Math.min(tvHero.length, 5);
-        const timer = setInterval(() => { if (!document.hidden) ui.setTvHeroIndex(prev => (prev + 1) % max); }, 8000);
-        return () => clearInterval(timer);
-    }, [ui.tab, content.tvTrending, content.tvPopular]);
-
-    useEffect(() => {
-        const allAnime = [...content.animeSeries, ...content.animeMovies];
-        if (ui.tab !== 'anime' || allAnime.length <= 1) return;
-        const max = Math.min(allAnime.length, 5);
-        const timer = setInterval(() => { if (!document.hidden) ui.setAnimeHeroIndex(prev => (prev + 1) % max); }, 9000);
-        return () => clearInterval(timer);
-    }, [ui.tab, content.animeSeries, content.animeMovies]);
-
-    const animeRef = useRef(null);
-    useEffect(() => {
-        if (!auth.userApproved) return;
-        import('animejs/lib/anime.es.js').then(m => { animeRef.current = m.default; }).catch(() => {});
-    }, [auth.userApproved]);
-
-    useEffect(() => {
-        if (!details.detailsOpen || !animeRef.current) return;
-        const a = animeRef.current;
-        a({ targets: '.details', opacity: [0, 1], easing: 'easeOutExpo', duration: 400 });
-        a({ targets: '.details-backdrop', scale: [1.1, 1], easing: 'easeOutExpo', duration: 800 });
-        a({ targets: '.details-title, .details-meta, .detail-genre-tags, .details-overview', opacity: [0, 1], translateY: [25, 0], easing: 'easeOutCubic', duration: 500, delay: a.stagger(60, { start: 200 }) });
-        a({ targets: '.source-btn, .play-main-btn', opacity: [0, 1], translateY: [15, 0], easing: 'easeOutCubic', duration: 400, delay: a.stagger(80, { start: 400 }) });
-    }, [details.detailsOpen]);
-
-    useEffect(() => {
-        if (!animeRef.current || !content.trending.length) return;
-        animeRef.current({ targets: '.hero-slide.active .hero-content', opacity: [0, 1], translateX: [-30, 0], easing: 'easeOutExpo', duration: 700 });
-    }, [ui.heroIndex]);
-
-    // ESC key closes topmost overlay (best practice: keyboard accessibility)
-    useEffect(() => {
+    const { mangaTitle, mangaReaderOpen, closeManga, closeReader } = manga;
+    // Handle the first keystroke on the visible layer, even before passive effects run.
+    useLayoutEffect(() => {
         const handleKeyDown = (e) => {
             if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
-            if (admin.adminOpen) { admin.setAdminOpen(false); return; }
-            if (player.playerOpen) { player.closePlayer(); return; }
-            if (ui.moodOpen) { ui.setMoodOpen(false); return; }
-            if (social.notifOpen) { social.setNotifOpen(false); return; }
-            if (details.detailsOpen) { details.goBackFromDetails(); return; }
-            if (search.searchOpen) { search.setSearchOpen(false); return; }
+            if (mangaReaderOpen) { closeReader(); return; }
+            if (mangaTitle) { closeManga(); return; }
+            if (detailsOpen) { goBackFromDetails(); return; }
+            if (searchOpen) { setSearchOpen(false); return; }
         };
         document.addEventListener('keydown', handleKeyDown);
         return () => document.removeEventListener('keydown', handleKeyDown);
-    }, [admin.adminOpen, player.playerOpen, search.searchOpen, ui.moodOpen, social.notifOpen, details.detailsOpen]);
-
-    // (Removed the custom left-edge swipe-to-go-back: it double-fired with iOS's
-    // native edge-swipe and could trigger when scrolling a row near the left edge.
-    // System/browser back now closes details via the popstate handler above.)
-
-    // Save progress on unload
-    useEffect(() => {
-        const handleBeforeUnload = () => {
-            if (player.playerOpen && details.media) {
-                const stored = getStoredProgress(details.media.id);
-                if (stored) {
-                    try {
-                        const pending = JSON.parse(localStorage.getItem('hades_pending_sync') || '[]');
-                        pending.push({ item_id: String(details.media.id), media_type: details.media.media_type || 'movie', title: details.media.title || details.media.name, poster_path: details.media.poster_path || null, backdrop_path: details.media.backdrop_path || null, watched_at: new Date().toISOString() });
-                        localStorage.setItem('hades_pending_sync', JSON.stringify(pending));
-                    } catch (e) { console.warn('Failed to save pending sync:', e.message); }
-                }
-            }
-        };
-        window.addEventListener('beforeunload', handleBeforeUnload);
-        return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-    }, [player.playerOpen, details.media]);
-
-    // Sync pending history on app load
-    useEffect(() => {
-        if (!auth.user || !auth.userApproved) return;
-        try {
-            const pending = JSON.parse(localStorage.getItem('hades_pending_sync') || '[]');
-            if (pending.length > 0) {
-                pending.forEach(async (p) => {
-                    try {
-                        await supabase.from('history').delete().eq('user_id', auth.user.id).eq('item_id', p.item_id);
-                        await supabase.from('history').insert({ user_id: auth.user.id, ...p });
-                    } catch (e) { console.warn('Failed to sync history item:', e.message); }
-                });
-                localStorage.removeItem('hades_pending_sync');
-            }
-        } catch (e) { console.warn('Failed to process pending sync:', e.message); }
-    }, [auth.user, auth.userApproved]);
+    }, [searchOpen, setSearchOpen, detailsOpen, goBackFromDetails, mangaTitle, mangaReaderOpen, closeManga, closeReader]);
 
     // Review wrapper — bridges ReviewModal (no-args) with content.addReview /
     // content.updateReview (edit mode when details.reviewEditing is set).
     const addReview = useCallback(async () => {
         if (!details.media || !details.reviewText.trim()) return;
+        const signal = details.getDetailsSignal();
         let ok;
         if (details.reviewEditing) {
             const ratingValue = Math.max(1, Math.min(10, Math.round(Number(details.reviewRating) || 0)));
             ok = await content.updateReview(details.reviewEditing.id, details.reviewText, ratingValue);
-            if (ok) {
+            if (ok && !signal?.aborted) {
                 details.setMovieComments(prev => prev.map(c => (c.id === details.reviewEditing.id
                     ? { ...c, content: details.reviewText, rating: ratingValue }
                     : c)));
             }
         } else {
-            ok = await content.addReview(
-                details.media, details.reviewText, details.reviewRating,
-                auth.userProfile, details.movieComments, details.setMovieComments
-            );
+            const review = await content.addReview(details.media, details.reviewText, details.reviewRating);
+            if (review && !signal?.aborted) {
+                details.setMovieComments(prev => [{ ...review, profiles: auth.userProfile }, ...prev.filter(r => r.id !== review.id)]);
+                ok = true;
+            }
         }
-        if (ok) {
+        if (ok && !signal?.aborted) {
             details.setReviewOpen(false);
             details.setReviewText('');
             details.setReviewRating(7);
             details.setReviewEditing(null);
         }
+        return ok;
     }, [details, content, auth.userProfile]);
 
     // Random movie
@@ -280,25 +174,22 @@ export default function useAppController() {
         return Math.min(100, score);
     }, [auth.userProfile, auth.deferredImages, content.favorites, content.reviews, social.friends]);
 
-    // Mood quiz wrapper
-    const fetchMoodResults = useCallback(async () => {
-        await content.fetchMoodResults(ui.moodMood, ui.moodType, ui.moodDuration, ui.setMoodResults, ui.setMoodLoading, ui.setMoodStep);
-    }, [content, ui]);
+    const { createGenreFilter } = content;
+    const filteredPopular = useMemo(() => createGenreFilter(content.popular, ui.homeGenre), [content.popular, ui.homeGenre, createGenreFilter]);
+    const filteredTopRated = useMemo(() => createGenreFilter(content.topRated, ui.homeGenre), [content.topRated, ui.homeGenre, createGenreFilter]);
+    const filteredTvOnAir = useMemo(() => createGenreFilter(content.tvOnAir, ui.tvGenre), [content.tvOnAir, ui.tvGenre, createGenreFilter]);
+    const filteredTvPopular = useMemo(() => createGenreFilter(content.tvPopular, ui.tvGenre), [content.tvPopular, ui.tvGenre, createGenreFilter]);
+    const filteredTvTop = useMemo(() => createGenreFilter(content.tvTop, ui.tvGenre), [content.tvTop, ui.tvGenre, createGenreFilter]);
+    const filteredAnimeSeries = useMemo(() => createGenreFilter(content.animeSeries, ui.animeGenre, ANIME_GENRE_MAP), [content.animeSeries, ui.animeGenre, createGenreFilter]);
+    const filteredAnimeMovies = useMemo(() => createGenreFilter(content.animeMovies, ui.animeGenre, ANIME_GENRE_MAP), [content.animeMovies, ui.animeGenre, createGenreFilter]);
 
-    // Genre-filtered lists
-    const filteredPopular = useMemo(() => content.createGenreFilter(content.popular, ui.homeGenre), [content.popular, ui.homeGenre, content.createGenreFilter]);
-    const filteredTopRated = useMemo(() => content.createGenreFilter(content.topRated, ui.homeGenre), [content.topRated, ui.homeGenre, content.createGenreFilter]);
-    const filteredTvOnAir = useMemo(() => content.createGenreFilter(content.tvOnAir, ui.tvGenre), [content.tvOnAir, ui.tvGenre, content.createGenreFilter]);
-    const filteredTvPopular = useMemo(() => content.createGenreFilter(content.tvPopular, ui.tvGenre), [content.tvPopular, ui.tvGenre, content.createGenreFilter]);
-    const filteredTvTop = useMemo(() => content.createGenreFilter(content.tvTop, ui.tvGenre), [content.tvTop, ui.tvGenre, content.createGenreFilter]);
-    const filteredAnimeSeries = useMemo(() => content.createGenreFilter(content.animeSeries, ui.animeGenre, ANIME_GENRE_MAP), [content.animeSeries, ui.animeGenre, content.createGenreFilter]);
-    const filteredAnimeMovies = useMemo(() => content.createGenreFilter(content.animeMovies, ui.animeGenre, ANIME_GENRE_MAP), [content.animeMovies, ui.animeGenre, content.createGenreFilter]);
+    const readProgress = useCallback((itemId, type) => getStoredProgress(itemId, auth.user?.id, type), [auth.user?.id]);
 
     // Compose the full app object (backward compat)
     return {
         supabase, I, IMG, BACKDROP, FALLBACK_SOURCES,
-        getStoredProgress, formatWatchTime, pluralize, ratingColor,
-        HOME_GENRES, TV_GENRES, ANIME_GENRES, MOOD_MAP,
+        getStoredProgress: readProgress, formatWatchTime, pluralize, ratingColor,
+        HOME_GENRES, TV_GENRES, ANIME_GENRES,
         isRuSource,
         ...auth,
         ...ui,
@@ -315,12 +206,11 @@ export default function useAppController() {
         addReview,
         openRandomMovie,
         profileCompletion,
-        fetchMoodResults,
         filteredPopular, filteredTopRated,
         filteredTvOnAir, filteredTvPopular, filteredTvTop,
         filteredAnimeSeries, filteredAnimeMovies,
-        filterTv: (items) => content.createGenreFilter(items, ui.tvGenre),
-        filterAnime: (items) => content.createGenreFilter(items, ui.animeGenre, ANIME_GENRE_MAP),
-        filterByGenre: (items) => content.createGenreFilter(items, ui.homeGenre),
+        filterTv: (items) => createGenreFilter(items, ui.tvGenre),
+        filterAnime: (items) => createGenreFilter(items, ui.animeGenre, ANIME_GENRE_MAP),
+        filterByGenre: (items) => createGenreFilter(items, ui.homeGenre),
     };
 }

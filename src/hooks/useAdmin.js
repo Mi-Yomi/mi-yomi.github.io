@@ -11,153 +11,126 @@ export default function useAdmin(user, isAdmin, showToast) {
     const [adminSearchQuery, setAdminSearchQuery] = useState('');
     const [adminSearchResults, setAdminSearchResults] = useState([]);
     const [adminEditingId, setAdminEditingId] = useState(null);
-    const adminSearchSeq = useRef(0);
-
-    // Approval system
+    const [adminSaving, setAdminSaving] = useState(false);
     const [pendingUsers, setPendingUsers] = useState([]);
     const [approvalTab, setApprovalTab] = useState('pending');
     const [approvalLoading, setApprovalLoading] = useState(false);
+    const directoryVersion = useRef(0);
+    const saving = useRef(false);
 
     const loadCuratedLists = useCallback(async () => {
-        const { data, error } = await supabase.from('curated_lists').select('*').order('created_at', { ascending: false });
+        const { data } = await supabase.from('curated_lists').select('*').order('created_at', { ascending: false });
         if (data) setCuratedLists(data);
-        if (error) console.error('Curated lists load error:', error.message || error);
     }, []);
 
-    const saveCuratedList = useCallback(async () => {
-        if (!adminListTitle.trim() || adminListItems.length === 0) return;
-        if (adminEditingId) {
-            // Edit: only touch title/items. Previously this re-sent is_active:true and a
-            // fresh created_at, which silently re-showed hidden lists and jumped their order.
-            const { error } = await supabase.from('curated_lists')
-                .update({ title: adminListTitle.trim(), items: adminListItems })
-                .eq('id', adminEditingId);
-            if (error) { showToast('Ошибка: ' + error.message); return; }
-        } else {
-            const { error } = await supabase.from('curated_lists').insert({
-                title: adminListTitle.trim(),
-                items: adminListItems,
-                created_by: user?.id,
-                created_at: new Date().toISOString(),
-                is_active: true,
-            });
-            if (error) { showToast('Ошибка: ' + error.message); return; }
+    const editCuratedList = useCallback(list => {
+        setAdminSearchQuery('');
+        setAdminEditingId(list?.id || null);
+        setAdminListTitle(list?.title || '');
+        setAdminListItems(list?.items || []);
+    }, []);
+
+    const saveCuratedList = async () => {
+        const title = adminListTitle.trim();
+        if (!isAdmin || !title || !adminListItems.length || saving.current) return;
+        saving.current = true;
+        setAdminSaving(true);
+        try {
+            const values = { title, items: adminListItems };
+            const query = supabase.from('curated_lists');
+            const write = adminEditingId
+                ? query.update(values).eq('id', adminEditingId)
+                : query.insert({ ...values, created_by: user.id, is_active: true });
+            const { data, error } = await write.select('*').single();
+            if (error || !data?.id) return showToast('Не удалось сохранить подборку');
+            setCuratedLists(prev => adminEditingId ? prev.map(row => row.id === data.id ? data : row) : [data, ...prev]);
+            editCuratedList(null);
+            showToast(adminEditingId ? 'Подборка обновлена' : 'Подборка создана');
+            tg?.HapticFeedback?.notificationOccurred?.('success');
+        } finally {
+            setAdminSaving(false);
+            saving.current = false;
         }
-        setAdminListTitle('');
-        setAdminListItems([]);
-        setAdminEditingId(null);
-        loadCuratedLists();
-        showToast(adminEditingId ? 'Подборка обновлена' : 'Подборка создана');
-        tg?.HapticFeedback?.notificationOccurred?.('success');
-    }, [adminListTitle, adminListItems, adminEditingId, user, loadCuratedLists, showToast, tg]);
+    };
 
-    const deleteCuratedList = useCallback(async (id) => {
-        if (!confirm('Удалить эту подборку?')) return;
-        await supabase.from('curated_lists').delete().eq('id', id);
-        loadCuratedLists();
-    }, [loadCuratedLists]);
+    const deleteCuratedList = async id => {
+        if (!isAdmin || !confirm('Удалить эту подборку?')) return;
+        const { error, count } = await supabase.from('curated_lists').delete().eq('id', id).select('id');
+        if (error || !count) return showToast('Не удалось удалить подборку');
+        if (id === adminEditingId) editCuratedList(null);
+        setCuratedLists(prev => prev.filter(list => list.id !== id));
+    };
 
-    const toggleCuratedListActive = useCallback(async (id, current) => {
-        await supabase.from('curated_lists').update({ is_active: !current }).eq('id', id);
-        loadCuratedLists();
-    }, [loadCuratedLists]);
+    const toggleCuratedListActive = async (id, current) => {
+        if (!isAdmin) return;
+        const { error, count } = await supabase.from('curated_lists').update({ is_active: !current }).eq('id', id).select('id');
+        if (error || !count) return showToast('Не удалось изменить видимость подборки');
+        setCuratedLists(prev => prev.map(list => list.id === id ? { ...list, is_active: !current } : list));
+    };
 
-    const editCuratedList = useCallback((list) => {
-        setAdminEditingId(list.id);
-        setAdminListTitle(list.title);
-        setAdminListItems(list.items || []);
-    }, []);
-
-    const adminSearch = useCallback(async (q) => {
-        const trimmed = q.trim();
-        if (!trimmed) { setAdminSearchResults([]); return; }
-        // Drop out-of-order responses: only the latest query may set results.
-        const seq = ++adminSearchSeq.current;
-        const data = await api(`/search/multi?query=${encodeURIComponent(trimmed)}`);
-        if (seq !== adminSearchSeq.current) return;
-        if (data) setAdminSearchResults((data.results || []).filter(r => r.media_type !== 'person').slice(0, 8));
-    }, []);
-
-    // Debounce the admin search so typing fires one TMDB call, not one per keystroke.
     useEffect(() => {
-        if (!adminOpen) return;
-        const t = setTimeout(() => adminSearch(adminSearchQuery), 350);
-        return () => clearTimeout(t);
-    }, [adminSearchQuery, adminOpen, adminSearch]);
+        const term = adminSearchQuery.trim();
+        setAdminSearchResults([]);
+        if (!adminOpen || !isAdmin || !term) return;
+        let cancelled = false;
+        const timer = setTimeout(async () => {
+            const data = await api(`/search/multi?query=${encodeURIComponent(term)}`);
+            if (cancelled) return;
+            if (!data) return showToast('Не удалось выполнить поиск');
+            const results = (data.results || []).filter(r => ['movie', 'tv'].includes(r.media_type)).slice(0, 8);
+            if (!results.length) showToast('Ничего не найдено');
+            setAdminSearchResults(results);
+        }, 280);
+        return () => { cancelled = true; clearTimeout(timer); };
+    }, [adminSearchQuery, adminOpen, isAdmin, showToast]);
 
-    const addToAdminList = useCallback((item) => {
-        if (adminListItems.some(i => i.id === item.id)) return;
+    const addToAdminList = item => {
+        const type = item.media_type || 'movie';
+        if (adminListItems.some(i => String(i.id) === String(item.id) && (i.media_type || 'movie') === type)) {
+            return showToast('Уже в подборке');
+        }
         setAdminListItems(prev => [...prev, {
-            id: item.id,
-            title: item.title || item.name,
-            poster_path: item.poster_path,
-            backdrop_path: item.backdrop_path,
-            vote_average: item.vote_average,
-            media_type: item.media_type || 'movie',
-            release_date: item.release_date || item.first_air_date,
+            id: item.id, media_type: type, title: item.title || item.name,
+            poster_path: item.poster_path, backdrop_path: item.backdrop_path,
+            vote_average: item.vote_average, release_date: item.release_date || item.first_air_date,
         }]);
         setAdminSearchQuery('');
         setAdminSearchResults([]);
         tg?.HapticFeedback?.impactOccurred?.('light');
-    }, [adminListItems, tg]);
+    };
 
-    // Approval functions
     const loadPendingUsers = useCallback(async () => {
+        if (!isAdmin) return;
+        const version = ++directoryVersion.current;
         setApprovalLoading(true);
-        try {
-            let result = await supabase
-                .from('profiles')
-                .select('id, username, tag, email, avatar_url, status, is_admin, created_at')
-                .order('created_at', { ascending: false });
-            if (result.error) {
-                // Fallback without ordering if created_at column issues
-                result = await supabase
-                    .from('profiles')
-                    .select('id, username, tag, email, avatar_url, status, is_admin');
-            }
-            if (result.data) {
-                // Filter out admins by DB flag (not hardcoded username)
-                const filtered = result.data.filter(u => !u.is_admin);
-                setPendingUsers(filtered);
-            }
-            if (result.error) {
-                console.error('[HADES] Users load error:', result.error);
-                showToast('Ошибка загрузки: ' + result.error.message);
-            }
-        } catch (e) { console.error(e); showToast('Ошибка: ' + e.message); }
+        const { data, error } = await supabase.from('profiles')
+            .select('id, username, tag, email, has_avatar, status, is_admin, created_at')
+            .order('created_at', { ascending: false });
+        if (version !== directoryVersion.current) return;
         setApprovalLoading(false);
-    }, [showToast]);
+        if (error) return showToast('Не удалось обновить пользователей');
+        setPendingUsers(data.filter(person => !person.is_admin));
+    }, [isAdmin, showToast]);
 
-    const approveUser = useCallback(async (userId) => {
-        const { error } = await supabase.from('profiles').update({ status: 'approved' }).eq('id', userId);
-        if (error) { showToast('Ошибка: ' + error.message); return; }
-        tg?.HapticFeedback?.notificationOccurred?.('success');
-        showToast('Пользователь одобрен');
-        loadPendingUsers();
-    }, [showToast, tg, loadPendingUsers]);
-
-    const rejectUser = useCallback(async (userId) => {
-        const { error } = await supabase.from('profiles').update({ status: 'rejected' }).eq('id', userId);
-        if (error) { showToast('Ошибка: ' + error.message); return; }
-        tg?.HapticFeedback?.notificationOccurred?.('warning');
-        showToast('Пользователь отклонён');
-        loadPendingUsers();
-    }, [showToast, tg, loadPendingUsers]);
+    const setApproval = async (id, status) => {
+        if (!isAdmin || approvalLoading) return;
+        setApprovalLoading(true);
+        const { data, error } = await supabase.from('profiles').update({ status }).eq('id', id).select('id,status').single();
+        setApprovalLoading(false);
+        if (error || data?.status !== status) return showToast('Не удалось изменить доступ');
+        setPendingUsers(prev => prev.map(person => person.id === id ? { ...person, status } : person));
+        const approved = status === 'approved';
+        tg?.HapticFeedback?.notificationOccurred?.(approved ? 'success' : 'warning');
+        showToast(approved ? 'Пользователь одобрен' : 'Пользователь отклонён');
+    };
 
     return {
-        adminOpen, setAdminOpen,
-        curatedLists, setCuratedLists,
-        adminListTitle, setAdminListTitle,
-        adminListItems, setAdminListItems,
-        adminSearchQuery, setAdminSearchQuery,
-        adminSearchResults, setAdminSearchResults,
-        adminEditingId, setAdminEditingId,
-        pendingUsers, setPendingUsers,
-        approvalTab, setApprovalTab,
-        approvalLoading, setApprovalLoading,
+        adminOpen, setAdminOpen, adminSaving, curatedLists,
+        adminListTitle, setAdminListTitle, adminListItems, setAdminListItems,
+        adminSearchQuery, setAdminSearchQuery, adminSearchResults, adminEditingId,
+        pendingUsers, approvalTab, setApprovalTab, approvalLoading,
         loadCuratedLists, saveCuratedList, deleteCuratedList,
-        toggleCuratedListActive, editCuratedList,
-        adminSearch, addToAdminList,
-        loadPendingUsers, approveUser, rejectUser,
+        toggleCuratedListActive, editCuratedList, addToAdminList,
+        loadPendingUsers, approveUser: id => setApproval(id, 'approved'), rejectUser: id => setApproval(id, 'rejected'),
     };
 }

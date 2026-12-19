@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/api/tmdb.js';
 import { NSFW_KEYWORDS } from '../lib/config.js';
 import { supabase } from '../lib/api/supabase.js';
-import { GENRE_NAMES, MOOD_MAP } from '../lib/utils.js';
-import { getStoredProgress, savedTitle } from '../lib/utils.js';
+import { recommendations } from '../../mobile/lib/discovery.js';
+import { GENRE_NAMES, getStoredProgress, savedTitle } from '../lib/utils.js';
 
 export default function useContent(user, showToast, tab) {
     const tg = window.Telegram?.WebApp;
@@ -27,14 +27,12 @@ export default function useContent(user, showToast, tab) {
     const [favorites, setFavorites] = useState([]);
     const [history, setHistory] = useState([]);
     const [reviews, setReviews] = useState([]);
-    const [reviewPosters, setReviewPosters] = useState({});
     const [watchlistRows, setWatchlist] = useState([]);
     const watchlist = useMemo(() => watchlistRows.filter(row => row.user_id === user?.id), [watchlistRows, user]);
 
-    // Total row counts for the profile stats. The lists above are capped at 30 for
-    // display/pagination, so their `.length` can't be used as the real total — these
-    // come from Supabase `{ count: 'exact' }` and are kept in sync on add/remove.
-    const [favCount, setFavCount] = useState(0);
+    // History and reviews are paged. The heart needs the full set of favorites
+    // even when only the first 30 cards are displayed on the profile.
+    const favCount = favorites.length;
     const [histCount, setHistCount] = useState(0);
     const [revCount, setRevCount] = useState(0);
 
@@ -90,7 +88,6 @@ export default function useContent(user, showToast, tab) {
     const loadMore = async table => {
         if (!user || loadingMore) return;
         const [items, setItems, setCount] = {
-            favorites: [favorites, setFavorites, setFavCount],
             history: [history, setHistory, setHistCount],
             reviews: [reviews, setReviews, setRevCount],
         }[table];
@@ -109,10 +106,9 @@ export default function useContent(user, showToast, tab) {
     };
 
     const loadFavorites = useCallback(async (userId) => {
-        const { data, error, count } = await supabase.from('favorites').select('*', { count: 'exact' }).eq('user_id', userId).order('created_at', { ascending: false }).limit(30);
+        const { data, error } = await supabase.from('favorites').select('*').eq('user_id', userId).order('created_at', { ascending: false });
         if (error) console.error('Favorites load error:', error.message);
         if (data) setFavorites(data);
-        if (typeof count === 'number') setFavCount(count);
     }, []);
 
     const clearHistory = async () => {
@@ -166,11 +162,13 @@ export default function useContent(user, showToast, tab) {
                 const query = supabase.from(table);
                 const { error } = existing
                     ? await query.delete().eq('user_id', user.id).eq('item_id', row.item_id).eq('media_type', type)
-                    : await query.insert(row);
+                    : await query.upsert(row, { onConflict: 'user_id,item_id,media_type' });
                 if (error) throw error;
             }
-            setItems(prev => existing ? prev.filter(i => i !== existing) : [row, ...prev]);
-            if (favorite) setFavCount(c => Math.max(0, c + (existing ? -1 : 1)));
+            setItems(prev => {
+                const rest = prev.filter(i => String(i.item_id) !== row.item_id || (i.media_type || 'movie') !== type);
+                return existing ? rest : [row, ...rest];
+            });
             tg?.HapticFeedback?.impactOccurred?.('light');
             showToast(favorite
                 ? (existing ? 'Убрано из избранного' : 'Добавлено в избранное')
@@ -188,70 +186,61 @@ export default function useContent(user, showToast, tab) {
     const toggleWatchlist = useCallback((item, type) => toggleSaved('watchlist', item, type), [toggleSaved]);
 
     const addToHistory = useCallback(async (item, type, season = null, episode = null, playerSource = '') => {
-        if (!user || !item) return;
-        const itemId = String(item.id);
-        const coreItem = {
-            user_id: user.id, item_id: itemId, media_type: type || 'movie',
-            title: item.title || item.name || 'Unknown', poster_path: item.poster_path || null,
-            watched_at: new Date().toISOString(),
-        };
-        try {
-            await supabase.from('history').delete().eq('user_id', user.id).eq('item_id', itemId);
-            const { error } = await supabase.from('history').insert(coreItem);
-            if (error) console.warn('History insert error:', error.message);
-            // History dedupes by item, so the real total can change in either direction —
-            // re-read the exact count (head:true fetches no rows) to stay accurate.
-            const { count } = await supabase.from('history').select('*', { count: 'exact', head: true }).eq('user_id', user.id);
-            if (typeof count === 'number') setHistCount(count);
-        } catch (e) { console.error('History save exception:', e); }
-        const localItem = {
-            ...coreItem,
+        if (!user || !item?.id) return false;
+        const key = String(item.id);
+        const kind = type || 'movie';
+        const previous = getStoredProgress(key, user.id, kind);
+        const row = {
+            user_id: user.id, item_id: key, media_type: kind,
+            title: item.title || item.name || 'Без названия',
+            poster_path: item.poster_path || null,
             backdrop_path: item.backdrop_path || null,
             vote_average: item.vote_average || 0,
             release_date: item.release_date || item.first_air_date || null,
-            last_season: season, last_episode: episode,
-            last_source: playerSource || null,
-            progress: (() => { const p = getStoredProgress(item.id); return p && p.duration > 0 ? Math.min(95, Math.round((p.time / p.duration) * 100)) : 5; })(),
+            watched_at: new Date().toISOString(),
+            last_season: season, last_episode: episode, last_source: playerSource || null,
+            progress: previous?.duration > 0 ? Math.min(100, Math.round(previous.time / previous.duration * 100)) : 0,
         };
-        setHistory(prev => [localItem, ...prev.filter(h => h.item_id !== itemId)]);
-    }, [user]);
+        const { data, error } = await supabase.from('history')
+            .upsert(row, { onConflict: 'user_id,item_id,media_type' }).select().single();
+        if (error || !data?.id) {
+            showToast('Не удалось сохранить просмотр');
+            return false;
+        }
+        setHistory(prev => [data, ...prev.filter(h => String(h.item_id) !== key || h.media_type !== kind)]);
+        const { count } = await supabase.from('history').select('id', { count: 'exact', head: true }).eq('user_id', user.id);
+        if (typeof count === 'number') setHistCount(count);
+        return true;
+    }, [user, showToast]);
 
-    const addReview = useCallback(async (media, reviewText, reviewRating, userProfile, movieComments, setMovieComments) => {
+    const addReview = useCallback(async (media, reviewText, reviewRating) => {
         if (!user || !media || !reviewText.trim()) return;
         const ratingValue = Math.max(1, Math.min(10, Math.round(Number(reviewRating) || 0)));
         const newReview = {
             user_id: user.id, movie_id: String(media.id), media_type: media.media_type,
             title: media.title || media.name, content: reviewText, rating: ratingValue,
+            poster_path: media.poster_path, release_date: media.release_date || media.first_air_date,
             created_at: new Date().toISOString(),
         };
         const { data, error } = await supabase.from('reviews').insert(newReview).select().single();
-        if (error) {
-            console.error('Review insert error:', error);
-            const isRatingCheck = String(error.message || '').includes('reviews_rating_check') || error.code === '23514';
-            if (isRatingCheck) {
-                alert('Не удалось сохранить отзыв: проверьте CHECK constraint на reviews.rating в Supabase (должен быть 1-10).');
-                return false;
-            }
-            alert('Не удалось сохранить отзыв: ' + (error.message || 'Ошибка'));
+        if (error || !data?.id) {
+            showToast('Не удалось отправить отзыв. Текст остался в форме');
             return false;
         }
-        const savedReview = data || newReview;
-        setReviews(prev => [savedReview, ...prev]);
+        setReviews(prev => [data, ...prev.filter(r => r.id !== data.id)]);
         setRevCount(c => c + 1);
-        if (setMovieComments) setMovieComments(prev => [{ ...savedReview, profiles: userProfile }, ...prev]);
         tg?.HapticFeedback?.notificationOccurred?.('success');
         showToast('Отзыв опубликован!');
-        return true;
+        return data;
     }, [user, showToast, tg]);
 
     const updateReview = useCallback(async (reviewId, content, rating) => {
         if (!user || !content.trim()) return false;
         const ratingValue = Math.max(1, Math.min(10, Math.round(Number(rating) || 0)));
-        const { error } = await supabase.from('reviews')
+        const { error, count } = await supabase.from('reviews')
             .update({ content, rating: ratingValue })
             .eq('id', reviewId).eq('user_id', user.id);
-        if (error) {
-            console.error('Review update error:', error);
+        if (error || count === 0) {
             showToast('Не удалось сохранить изменения');
             return false;
         }
@@ -263,43 +252,24 @@ export default function useContent(user, showToast, tab) {
 
     const deleteReview = useCallback(async (reviewId) => {
         if (!user) return false;
+        const { error } = await supabase.from('reviews').delete().eq('id', reviewId).eq('user_id', user.id);
+        if (error) {
+            showToast('Не удалось удалить отзыв');
+            return false;
+        }
         setReviews(prev => prev.filter(r => r.id !== reviewId));
         setRevCount(c => Math.max(0, c - 1));
-        const { error } = await supabase.from('reviews').delete().eq('id', reviewId).eq('user_id', user.id);
-        if (error) console.warn('Review delete failed:', error.message);
         tg?.HapticFeedback?.notificationOccurred?.('success');
         showToast('Отзыв удалён');
         return true;
     }, [user, showToast, tg]);
 
-    // For You recommendations based on history
-    const loadForYou = useCallback(async () => {
-        if (history.length === 0) return;
-        const recentIds = history.slice(0, 5);
-        const allRecs = [];
-        await Promise.all(recentIds.map(async (h) => {
-            const type = h.media_type || 'movie';
-            const data = await api(`/${type}/${h.item_id}/recommendations`);
-            if (data?.results) allRecs.push(...data.results);
-        }));
-        const unique = allRecs.filter((v, i, a) => a.findIndex(t => t.id === v.id) === i).slice(0, 20);
-        setForYou(unique);
+    useEffect(() => {
+        if (!history.length) { setForYou([]); return; }
+        let cancelled = false;
+        recommendations(history, api).then(items => { if (!cancelled) setForYou(items); });
+        return () => { cancelled = true; };
     }, [history]);
-
-    // Mood quiz
-    const fetchMoodResults = useCallback(async (moodMood, moodType, moodDuration, setMoodResults, setMoodLoading, setMoodStep) => {
-        setMoodLoading(true);
-        const genreStr = MOOD_MAP[moodMood]?.genres || '28';
-        const type = moodType === 'tv' ? 'tv' : 'movie';
-        let url = `/discover/${type}?with_genres=${genreStr}&sort_by=vote_average.desc&vote_count.gte=200`;
-        if (moodDuration === 'short' && type === 'movie') url += '&with_runtime.lte=90';
-        else if (moodDuration === 'medium' && type === 'movie') url += '&with_runtime.gte=90&with_runtime.lte=120';
-        else if (moodDuration === 'long' && type === 'movie') url += '&with_runtime.gte=120';
-        const data = await api(url);
-        setMoodResults((data?.results || []).slice(0, 6));
-        setMoodLoading(false);
-        setMoodStep(3);
-    }, []);
 
     // Sort items helper
     const sortItems = useCallback((items, sort) => {
@@ -330,7 +300,7 @@ export default function useContent(user, showToast, tab) {
         let totalWatchMinutes = 0;
         history.forEach(h => {
             const itemId = h.item_id || h.id;
-            const p = getStoredProgress(itemId);
+            const p = getStoredProgress(itemId, user?.id, h.media_type);
             if (p?.time) totalWatchMinutes += p.time / 60;
         });
         const totalWatchHours = Math.round(totalWatchMinutes / 60);
@@ -344,7 +314,7 @@ export default function useContent(user, showToast, tab) {
         const topGenres = Object.entries(genreCounts).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([id, count]) => ({ id, name: GENRE_NAMES[id] || `#${id}`, count }));
         const maxGenreCount = topGenres[0]?.count || 1;
         return { movieCount, tvCount, animeCount, total, sampleTotal, avgRating, totalWatchHours, activityCells, topGenres, maxGenreCount };
-    }, [history, reviews, favorites, histCount]);
+    }, [history, reviews, favorites, histCount, user?.id]);
 
 
     // Memoized genre filters
@@ -365,20 +335,18 @@ export default function useContent(user, showToast, tab) {
         animeMovies, setAnimeMovies,
         animeSeries, setAnimeSeries,
         upcoming, setUpcoming,
-        forYou, setForYou,
+        forYou,
         dataLoading: !catalogStatus[tab] || catalogStatus[tab] === 'loading',
         catalogError: catalogStatus[tab] === 'error', retryCatalog,
         favorites, setFavorites,
         history, clearHistory,
         reviews, setReviews,
-        reviewPosters, setReviewPosters,
         watchlist, setWatchlist,
         favCount, histCount, revCount,
         loadFavorites, loadHistory, loadReviews, loadWatchlist,
         loadMore, loadingMore,
         toggleFavorite, toggleWatchlist,
         addToHistory, addReview, updateReview, deleteReview,
-        loadForYou, fetchMoodResults,
         sortItems, calcStats,
         createGenreFilter,
     };

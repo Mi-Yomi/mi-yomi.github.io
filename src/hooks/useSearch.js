@@ -31,7 +31,7 @@ function discoverPath(type, { genre, from, to, rating, sort }) {
 
 // TMDB's text search has no genre or rating parameters. Refine its matches locally.
 function refine(items, type, { genre, from, to, rating, sort }) {
-    if (!items) return null;
+    if (!items) return items;
     const date = item => item.release_date || item.first_air_date || '';
     const matches = items.filter(item => {
         const year = Number(date(item).slice(0, 4));
@@ -90,17 +90,18 @@ export default function useSearch(userId) {
         const load = async type => {
             const path = discover ? discoverPath(type, discover) : '/search/' + type + '?query=' + encodeURIComponent(term);
             const response = await api(path).catch(() => null);
-            return response?.results?.map(item => ({ ...item, media_type: type })) ?? null;
+            const items = Array.isArray(response?.results) ? response.results.filter(Boolean).map(item => ({ ...item, media_type: type })) : null;
+            if (active) setData(prev => ({ ...prev, [type]: items }));
+            return items;
         };
         const timer = setTimeout(async () => {
             const [movie, tv] = await Promise.all([load('movie'), load('tv')]);
             if (!active) return;
-            setData({ movie, tv });
             if (term && (movie?.length || tv?.length)) {
                 setHistory(previous => previous.terms[0] === term ? previous
                     : { ...previous, terms: [term, ...previous.terms.filter(value => value !== term)].slice(0, 8) });
             }
-        }, term ? 300 : 0);
+        }, term ? 210 : 0);
         return () => {
             active = false;
             clearTimeout(timer);
@@ -109,10 +110,7 @@ export default function useSearch(userId) {
 
     const searchResults = useMemo(() => {
         if (!term || !data || !searchFilters) return data;
-        return {
-            movie: refine(data.movie, 'movie', searchFilters),
-            tv: refine(data.tv, 'tv', searchFilters),
-        };
+        return Object.fromEntries(Object.entries(data).map(([type, items]) => [type, refine(items, type, searchFilters)]));
     }, [data, term, searchFilters]);
 
     return {

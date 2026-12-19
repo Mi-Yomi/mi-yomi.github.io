@@ -1,8 +1,8 @@
+import { scrollBehavior } from '../lib/utils.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-export default function useUI() {
+export default function useUI(tab, setTab) {
     const tg = window.Telegram?.WebApp;
-    const [tab, setTab] = useState('home');
     const [profileTab, setProfileTab] = useState('library');
     const [heroIndex, setHeroIndex] = useState(0);
     const [tvHeroIndex, setTvHeroIndex] = useState(0);
@@ -23,13 +23,6 @@ export default function useUI() {
 
     // Mood quiz state
     const [moodOpen, setMoodOpen] = useState(false);
-    const [moodStep, setMoodStep] = useState(0);
-    const [moodMood, setMoodMood] = useState(null);
-    const [moodType, setMoodType] = useState(null);
-    const [moodDuration, setMoodDuration] = useState(null);
-    const [moodResults, setMoodResults] = useState([]);
-    const [moodLoading, setMoodLoading] = useState(false);
-
     // Genre filter state
     const [homeGenre, setHomeGenre] = useState('all');
     const [tvGenre, setTvGenre] = useState('all');
@@ -52,8 +45,8 @@ export default function useUI() {
     }, []);
 
     const scrollToTop = useCallback(() => {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        contentRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        window.scrollTo({ top: 0, behavior: scrollBehavior() });
+        contentRef.current?.scrollTo({ top: 0, behavior: scrollBehavior() });
         tg?.HapticFeedback?.impactOccurred?.('light');
     }, [tg]);
 
@@ -74,12 +67,6 @@ export default function useUI() {
         doubleTapRef,
         toasts, showToast,
         moodOpen, setMoodOpen,
-        moodStep, setMoodStep,
-        moodMood, setMoodMood,
-        moodType, setMoodType,
-        moodDuration, setMoodDuration,
-        moodResults, setMoodResults,
-        moodLoading, setMoodLoading,
         homeGenre, setHomeGenre,
         tvGenre, setTvGenre,
         animeGenre, setAnimeGenre,

@@ -99,13 +99,13 @@ it('hydrates manga from the verified profile without a duplicate read or unchang
     const profile = { ...user, manga_state: { read: { test: { 1: 97 } }, seconds: 100 } };
     renderHook(() => useManga(null, profile));
     await act(() => vi.advanceTimersByTimeAsync(2500));
-    expect(JSON.parse(localStorage.getItem('hades_manga_read')).test[1]).toBe(97);
+    expect(JSON.parse(localStorage.getItem('hades_manga_read_' + user.id)).test[1]).toBe(97);
     expect(fetch).not.toHaveBeenCalled();
 });
 
 it('merges newer local progress before syncing it to the same profile', async () => {
     vi.useFakeTimers();
-    localStorage.setItem('hades_manga_read', JSON.stringify({ test: { 1: 99 } }));
+    localStorage.setItem('hades_manga_read_' + user.id, JSON.stringify({ test: { 1: 99 } }));
     const fetch = vi.fn().mockResolvedValue(Response.json({ data: [] }));
     vi.stubGlobal('fetch', fetch);
     const profile = { ...user, manga_state: { read: { test: { 1: 95, 2: 50 } } } };
@@ -142,4 +142,24 @@ it('shows trending without waiting for popular and only requests TV on its tab',
     expect(fetch.mock.calls.some(([url]) => url.includes('/tv/'))).toBe(false);
     rerender('tv');
     await waitFor(() => expect(result.current.tvTrending[0]?.id).toBe(42));
+});
+
+it('keeps a same-id series hidden when a user makes a legacy film visible', async () => {
+    localStorage.setItem(key, 'saved');
+    const profile = { id: user.id, status: 'approved', hidden_items: ['12', 'm:story'] };
+    const fetch = vi.fn()
+        .mockResolvedValueOnce(Response.json({ session: { user, profile } }))
+        .mockResolvedValueOnce(Response.json({ data: [{ hidden_items: ['tv:12', 'm:story'] }] }))
+        .mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    vi.stubGlobal('fetch', fetch);
+    const { result } = renderHook(useAuth);
+    await waitFor(() => expect(result.current.userApproved).toBe(true));
+    expect(result.current.isHidden('movie:12')).toBe(true);
+    expect(result.current.isHidden('tv:12')).toBe(true);
+    await act(async () => { expect(await result.current.toggleHidden('movie:12')).toBe(false); });
+    expect(JSON.parse(fetch.mock.calls[1][1].body).values).toEqual({ hidden_change: { key: 'movie:12', hidden: false } });
+    expect(result.current.isHidden('movie:12')).toBe(false);
+    expect(result.current.isHidden('tv:12')).toBe(true);
+    await act(async () => { expect(await result.current.toggleHidden('m:story')).toBeNull(); });
+    expect(result.current.isHidden('m:story')).toBe(true);
 });

@@ -44,10 +44,8 @@ export default defineConfig(({ mode }) => {
                 skipWaiting: true,
                 cleanupOutdatedCaches: true,
                 navigateFallback: '/index.html',
-                // Do not hijack independent GitHub Pages project sites under this user domain.
-                // Without this denylist, HADES' root-scope PWA service worker serves
-                // /index.html for project navigations, making them open HADES.
-                navigateFallbackDenylist: [/^\/pixel-mmorpg(?:\/|$)/, /^\/campus-queue(?:\/|$)/, /^\/calculator-ozenok(?:\/|\?|$)/, /^\/wayground-parser(?:\/|\?|$)/],
+                // Only HADES lives at the root. Each sibling Pages project owns its own routes.
+                navigateFallbackAllowlist: [/^\/(?:index\.html)?(?:\?|$)/],
                 globPatterns: ['**/*.{js,css,html,png,svg,woff2}'],
                 runtimeCaching: [
                     {
@@ -86,7 +84,6 @@ export default defineConfig(({ mode }) => {
             output: {
                 manualChunks: {
                     vendor: ['react', 'react-dom'],
-                    anime: ['animejs'],
                 },
             },
         },

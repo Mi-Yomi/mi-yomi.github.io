@@ -3,7 +3,7 @@ import { MANGA_API } from '../config.js';
 /**
  * MangaLib API client (api2.mangalib.me). Endpoints/shapes are adapted from the
  * Python parser `damirTAG/mangagraph`. The JSON API is CORS-friendly so it's called
- * directly from the browser; only images are referer-gated and go through the proxy.
+ * directly from the browser along with its images.
  *
  *   search:   manga?q=&site_id[]=1&fields[]=rate_avg
  *   catalog:  manga?site_id[]=1&sort_by=<views|last_chapter_at|created_at>
@@ -15,9 +15,15 @@ import { MANGA_API } from '../config.js';
 const IMG_BASE = 'https://img2.imglib.info';
 
 async function mlFetch(path) {
-    const res = await fetch(MANGA_API + path, { headers: { Accept: 'application/json' } });
-    if (!res.ok) throw new Error(`mangalib ${res.status}`);
-    return res.json();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+        const res = await fetch(MANGA_API + path, { headers: { Accept: 'application/json' }, signal: controller.signal });
+        if (!res.ok) throw new Error(`mangalib ${res.status}`);
+        return await res.json();
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 // Images are loaded directly (the hosts accept any non-empty referer; the <img>
@@ -105,13 +111,13 @@ export async function getChapters(slug) {
     })).reverse();
 }
 
-/** Page image URLs for a chapter (already wrapped in the referer image proxy). */
+/** Page image URLs for a chapter. */
 export async function getChapterPages(slug, volume, number) {
     const d = await mlFetch(`/manga/${encodeURIComponent(slug)}/chapter?number=${encodeURIComponent(number)}&volume=${encodeURIComponent(volume)}`);
     const pages = d?.data?.pages || [];
     const list = pages
-        .map((p) => ({ link: IMG_BASE + p.url, width: p.width, height: p.height }))
-        .filter((p) => p.link);
+        .filter(p => p?.url)
+        .map(p => ({ link: IMG_BASE + p.url, width: p.width, height: p.height }));
     return { pages: list, paid: false };
 }
 

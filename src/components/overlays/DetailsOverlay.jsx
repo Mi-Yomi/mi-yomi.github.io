@@ -1,3 +1,5 @@
+import UserAvatar from '../common/UserAvatar.jsx';
+import useReviewThread from '../../hooks/useReviewThread.js';
 import { STATUS_MAP } from '../../lib/libraryStatuses.js';
 import { savedTitle } from '../../lib/utils.js';
 import { useEffect, useRef, useState } from 'react';
@@ -11,37 +13,19 @@ import AnixartComments from '../views/AnixartComments.jsx';
 // edit/delete, and an expandable flat comment thread with per-comment likes.
 function ReviewCard({ c }) {
     const {
-        user, userProfile, myReactions, toggleReaction, setMovieComments,
-        reviewComments, reviewCommentsLoading, loadReviewComments,
-        addReviewComment, deleteReviewComment, toggleCommentLike,
+        user, setMovieComments,
         setReviewEditing, setReviewRating, setReviewText, setReviewOpen,
         deleteReview,
     } = useApp();
     const [threadOpen, setThreadOpen] = useState(false);
-    const [draft, setDraft] = useState('');
-
+    const { thread, threadError, pending, draft, setDraft, load, send, remove, react, like } = useReviewThread(c);
     const isMine = user && c.user_id === user.id;
-    const thread = reviewComments[c.id];
     const commentCount = thread ? thread.length : (c.review_comments?.[0]?.count || 0);
     const rCls = c.rating >= 7 ? 'high' : c.rating >= 5 ? 'mid' : 'low';
 
-    const adjustLikes = (delta) => setMovieComments(prev => prev.map(x => (x.id === c.id ? { ...x, likes_count: Math.max(0, (x.likes_count || 0) + delta) } : x)));
-    const adjustCommentCount = (delta) => setMovieComments(prev => prev.map(x => (x.id === c.id ? { ...x, review_comments: [{ count: Math.max(0, (x.review_comments?.[0]?.count || 0) + delta) }] } : x)));
-
-    const onLike = () => { const prevR = myReactions[c.id]; toggleReaction(c.id, 'like'); adjustLikes(prevR === 'like' ? -1 : 1); };
-    const onDislike = () => { const prevR = myReactions[c.id]; toggleReaction(c.id, 'dislike'); if (prevR === 'like') adjustLikes(-1); };
-
     const onToggleThread = () => {
-        const next = !threadOpen;
-        setThreadOpen(next);
-        if (next && !thread) loadReviewComments(c.id);
-    };
-    const send = async () => {
-        const text = draft.trim();
-        if (!text) return;
-        setDraft('');
-        await addReviewComment(c.id, text, userProfile);
-        adjustCommentCount(1);
+        setThreadOpen(!threadOpen);
+        if (!threadOpen && !thread) load();
     };
     const onEdit = () => {
         setReviewEditing(c);
@@ -51,14 +35,13 @@ function ReviewCard({ c }) {
     };
     const onDelete = async () => {
         if (!confirm('Удалить ваш отзыв?')) return;
-        await deleteReview(c.id);
-        setMovieComments(prev => prev.filter(x => x.id !== c.id));
+        if (await deleteReview(c.id)) setMovieComments(prev => prev.filter(x => x.id !== c.id));
     };
 
     return (
         <div className="comment-card">
             <div className="comment-header">
-                <div className="comment-avatar">{c.profiles?.avatar_url ? <img src={c.profiles.avatar_url} alt="" /> : c.profiles?.username?.[0]?.toUpperCase() || '?'}</div>
+                <UserAvatar profile={c.profiles} className="comment-avatar" />
                 <div>
                     <div className="comment-author">{c.profiles?.username || 'Аноним'} <span className="comment-tag">#{c.profiles?.tag}</span></div>
                     <div className="comment-date">{c.created_at ? new Date(c.created_at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }) : ''}</div>
@@ -67,8 +50,8 @@ function ReviewCard({ c }) {
             </div>
             <div className="comment-text">{c.content}</div>
             <div className="reaction-row">
-                <button className={`reaction-btn ${myReactions[c.id] === 'like' ? 'liked' : ''}`} onClick={onLike} aria-label="Нравится" aria-pressed={myReactions[c.id] === 'like'}>{I.thumbsUp} {c.likes_count > 0 ? c.likes_count : ''}</button>
-                <button className={`reaction-btn ${myReactions[c.id] === 'dislike' ? 'disliked' : ''}`} onClick={onDislike} aria-label="Не нравится" aria-pressed={myReactions[c.id] === 'dislike'}>{I.thumbsDown}</button>
+                <button className={`reaction-btn ${c.my_reaction === 'like' ? 'liked' : ''}`} disabled={pending} onClick={() => react('like')} aria-label="Нравится" aria-pressed={c.my_reaction === 'like'}>{I.thumbsUp} {c.likes_count > 0 ? c.likes_count : ''}</button>
+                <button className={`reaction-btn ${c.my_reaction === 'dislike' ? 'disliked' : ''}`} disabled={pending} onClick={() => react('dislike')} aria-label="Не нравится" aria-pressed={c.my_reaction === 'dislike'}>{I.thumbsDown}</button>
                 <button className={`reaction-btn ${threadOpen ? 'open' : ''}`} onClick={onToggleThread} aria-label="Комментарии" aria-expanded={threadOpen}>{I.msg} {commentCount > 0 ? commentCount : ''}</button>
                 {isMine && (
                     <span className="rev-own-actions">
@@ -80,14 +63,16 @@ function ReviewCard({ c }) {
 
             {threadOpen && (
                 <div className="rev-thread">
-                    {reviewCommentsLoading[c.id] && !thread ? (
+                    {threadError ? (
+                        <div role="alert" className="rev-thread-note">Комментарии не загрузились. <button onClick={load}>Повторить</button></div>
+                    ) : !thread ? (
                         <div className="rev-thread-note">Загрузка…</div>
-                    ) : !(thread || []).length ? (
+                    ) : !thread.length ? (
                         <div className="rev-thread-note">Комментариев пока нет — будьте первым</div>
                     ) : (
                         thread.map(cm => (
                             <div key={cm.id} className="rev-comment">
-                                <div className="rev-comment-avatar">{cm.profiles?.avatar_url ? <img src={cm.profiles.avatar_url} alt="" /> : (cm.profiles?.username?.[0]?.toUpperCase() || '?')}</div>
+                                <UserAvatar profile={cm.profiles} className="rev-comment-avatar" />
                                 <div className="rev-comment-bubble">
                                     <div className="rev-comment-head">
                                         <span className="rev-comment-user">{cm.profiles?.username || 'Аноним'}</span>
@@ -96,11 +81,11 @@ function ReviewCard({ c }) {
                                     <div className="rev-comment-text">{cm.content}</div>
                                 </div>
                                 <div className="rev-comment-side">
-                                    <button className={`rev-comment-like ${cm.likedByMe ? 'liked' : ''}`} onClick={() => toggleCommentLike(c.id, cm)} aria-label="Нравится">
+                                    <button className={`rev-comment-like ${cm.my_reaction === 'like' ? 'liked' : ''}`} disabled={pending} aria-pressed={cm.my_reaction === 'like'} onClick={() => like(cm)} aria-label="Нравится">
                                         {I.thumbsUp}{cm.likes_count > 0 && <span>{cm.likes_count}</span>}
                                     </button>
                                     {user && cm.user_id === user.id && (
-                                        <button className="rev-comment-del" onClick={() => { deleteReviewComment(c.id, cm.id); adjustCommentCount(-1); }} aria-label="Удалить комментарий">{I.trash}</button>
+                                        <button className="rev-comment-del" disabled={pending} onClick={() => remove(cm.id)} aria-label="Удалить комментарий">{I.trash}</button>
                                     )}
                                 </div>
                             </div>
@@ -108,11 +93,11 @@ function ReviewCard({ c }) {
                     )}
                     <div className="rev-input-row">
                         <input
-                            className="rev-input" value={draft} maxLength={500} placeholder="Написать комментарий…"
+                            className="rev-input" aria-label="Комментарий" value={draft} disabled={pending} maxLength={500} placeholder="Написать комментарий…"
                             onChange={(e) => setDraft(e.target.value)}
-                            onKeyDown={(e) => { if (e.key === 'Enter') send(); }}
+                            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) send(); }}
                         />
-                        <button className="rev-send" onClick={send} disabled={!draft.trim()} aria-label="Отправить">{I.send}</button>
+                        <button className="rev-send" onClick={send} disabled={pending || !thread || !draft.trim()} aria-label="Отправить">{I.send}</button>
                     </div>
                 </div>
             )}
@@ -162,6 +147,7 @@ function TrailerSection({ videos }) {
 export default function DetailsOverlay() {
   const {
     detailsOpen,
+    detailsError, retryDetails, commentsStatus, retryComments,
     media,
     BACKDROP,
     goBackFromDetails,
@@ -190,18 +176,32 @@ export default function DetailsOverlay() {
   // Always start a freshly-opened title at the top (the overlay scrolls internally,
   // so without this it would keep the previous title's scroll position).
   const status = media && STATUS_MAP[getItemStatus(media.id, media.media_type)];
+  const visibilityKey = media && (media.media_type || 'movie') + ':' + media.id;
+  const hidden = isHidden?.(visibilityKey);
   const overlayRef = useRef(null);
   useEffect(() => {
-    if (detailsOpen && overlayRef.current) overlayRef.current.scrollTop = 0;
-  }, [media?.id, detailsOpen]);
+    if (detailsOpen && overlayRef.current) {
+        overlayRef.current.scrollTop = 0;
+        overlayRef.current.querySelector('.details-back')?.focus({ preventScroll: true });
+    }
+  }, [media?.id, media?.media_type, detailsOpen]);
 
   return (
     // inert: the closed overlay is only translated off-screen, so without it the
     // hidden screen stays reachable for Tab focus and screen readers.
     <div ref={overlayRef} role="region" aria-label="О произведении" className={`overlay ${detailsOpen ? 'open' : ''}`} inert={detailsOpen ? undefined : ''}>
+        {!media && (
+            <div className="details-backdrop">
+                <button className="details-back" onClick={goBackFromDetails} aria-label="Назад">{I.back}</button>
+                <div className="details-feedback" role={detailsError ? 'alert' : 'status'}>
+                    {detailsError ? 'Не удалось загрузить карточку' : 'Загрузка карточки…'}
+                    {detailsError && <button className="hero-btn" onClick={retryDetails}>Повторить</button>}
+                </div>
+            </div>
+        )}
         {media && (
             <>
-                <div className="details-backdrop" style={{ backgroundImage: `url(${BACKDROP}${media.backdrop_path})` }}>
+                <div className="details-backdrop" style={media.backdrop_path ? { backgroundImage: `url(${BACKDROP}${media.backdrop_path})` } : undefined}>
                     <button className="details-back" onClick={goBackFromDetails} aria-label="Назад">{I.back}</button>
                     <button className="details-share" aria-label="Поделиться" onClick={async (e) => {
                         e.stopPropagation();
@@ -223,7 +223,13 @@ export default function DetailsOverlay() {
                     <div className="details-top-row">
                         <div className="details-top-info">
                             <h1 className="details-title">{media.title || media.name}</h1>
-                            {media.original_title && media.original_title !== (media.title || media.name) && (
+                            {detailsError && (
+                                <div className="details-feedback" role="alert">
+                                    Не все данные загрузились
+                                    <button className="hero-btn" onClick={retryDetails}>Повторить</button>
+                                </div>
+                            )}
+                            {(media.original_title || media.original_name) && (media.original_title || media.original_name) !== (media.title || media.name) && (
                                 <div className="details-original-title">{media.original_title || media.original_name}</div>
                             )}
                         </div>
@@ -301,18 +307,18 @@ export default function DetailsOverlay() {
                         before the library-management buttons (mobile order; desktop
                         positions come from grid-template-areas). */}
                     <div className="dov-player">
-                        <InlinePlayer />
+                        <InlinePlayer key={media.media_type + media.id} />
                     </div>{/* /dov-player */}
 
                     <div className="dov-actions">
                     <div className="details-action-row">
                         <button className="play-main-btn secondary" onClick={() => setReviewOpen(true)}>{I.edit} Отзыв {movieComments.length > 0 && `(${movieComments.length})`}</button>
-                        <button className="play-main-btn secondary" aria-haspopup="dialog" onClick={() => setStatusPickerItem(media)}>
-                            {I[status?.icon || 'clipboard']} {status?.label || 'Статус'}
+                        <button className="play-main-btn secondary" data-status={status?.id} aria-haspopup="dialog" onClick={() => setStatusPickerItem(media)}>
+                            <span className="action-icon" key={status?.id}>{I[status?.icon || 'clipboard']}</span> {status?.label || 'Статус'}
                         </button>
                     </div>
                     <div className="details-action-row">
-                        <button className={`play-main-btn secondary font-sm ${savedTitle(watchlist, media) ? 'watchlist-active' : ''}`} onClick={() => toggleWatchlist(media, media.media_type)}>
+                        <button className={`play-main-btn secondary font-sm ${savedTitle(watchlist, media) ? 'watchlist-active' : ''}`} aria-pressed={!!savedTitle(watchlist, media)} onClick={() => toggleWatchlist(media, media.media_type)}>
                             {I.bookmark} {savedTitle(watchlist, media) ? 'В списке' : 'Мой список'}
                         </button>
                         <button className="play-main-btn secondary font-sm" onClick={() => setAddToCollectionItem(media)}>
@@ -321,10 +327,10 @@ export default function DetailsOverlay() {
                     </div>
                     <div className="details-action-row">
                         <button
-                            className={`play-main-btn secondary font-sm ${isHidden?.(String(media.id)) ? 'watchlist-active' : ''}`}
-                            onClick={async () => { const h = await toggleHidden(String(media.id)); showToast(h === null ? 'Не удалось изменить видимость' : h ? 'Скрыто от друзей' : 'Снова видно друзьям'); }}
+                            className={`play-main-btn secondary font-sm ${hidden ? 'watchlist-active' : ''}`}
+                            onClick={async () => { const h = await toggleHidden(visibilityKey); showToast(h === null ? 'Не удалось изменить видимость' : h ? 'Скрыто от друзей' : 'Снова видно друзьям'); }}
                         >
-                            {isHidden?.(String(media.id)) ? I.eye : I.ban} {isHidden?.(String(media.id)) ? 'Показать друзьям' : 'Скрыть от друзей'}
+                            {hidden ? I.eye : I.ban} {hidden ? 'Показать друзьям' : 'Скрыть от друзей'}
                         </button>
                     </div>
                     </div>{/* /dov-actions */}
@@ -347,7 +353,7 @@ export default function DetailsOverlay() {
                             <div className="details-overview-section">
                                 <div className="details-section-label">{I.info} Описание</div>
                                 <p className={`details-overview ${!overviewExpanded && isLong ? 'details-overview-short' : ''}`}>{media.overview}</p>
-                                {isLong && <div className="details-overview-toggle" onClick={() => setOverviewExpanded(!overviewExpanded)}>{overviewExpanded ? 'Свернуть' : 'Читать далее'}</div>}
+                                {isLong && <button className="details-overview-toggle" aria-expanded={overviewExpanded} onClick={() => setOverviewExpanded(!overviewExpanded)}>{overviewExpanded ? 'Свернуть' : 'Читать далее'}</button>}
                             </div>
                         );
                     })()}
@@ -386,9 +392,16 @@ export default function DetailsOverlay() {
                     {/* Comments Section */}
                     <div className="comments-section">
                         <div className="comments-title">{I.msg} Отзывы <span className="comments-count">{movieComments.length}</span></div>
+                        {commentsStatus === 'error' && (
+                            <div className="details-feedback" role="alert">
+                                Не удалось загрузить отзывы
+                                <button className="hero-btn" onClick={retryComments}>Повторить</button>
+                            </div>
+                        )}
+                        {commentsStatus === 'loading' && <div className="comments-empty" role="status">Загружаем отзывы…</div>}
                         {movieComments.length > 0 ? movieComments.map(c => (
                             <ReviewCard key={c.id || c.created_at} c={c} />
-                        )) : (
+                        )) : commentsStatus === 'ready' && (
                             <div className="comments-empty">
                                 <div className="comments-empty-icon">{I.msg}</div>
                                 <div className="comments-empty-text">Пока нет отзывов</div>

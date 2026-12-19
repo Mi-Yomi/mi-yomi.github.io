@@ -84,10 +84,10 @@
     flex-shrink: 0; padding: 8px 16px; border-radius: 20px;
     font-size: 12px; font-weight: 700; cursor: pointer;
     border: 1px solid rgba(124,77,255,0.2); background: rgba(124,77,255,0.06);
-    color: #7c4dff; transition: all 0.2s; font-family: inherit; white-space: nowrap;
+    color: #b39aff; transition: all 0.2s; font-family: inherit; white-space: nowrap;
 }
 .tv-genre:active { transform: scale(0.95); }
-.tv-genre.active { background: linear-gradient(135deg, #7c4dff, var(--purple)); color: white; border-color: transparent; box-shadow: 0 4px 15px rgba(124,77,255,0.3); }
+.tv-genre.active { background: linear-gradient(135deg, #693adf, var(--purple)); color: white; border-color: transparent; box-shadow: 0 4px 15px rgba(124,77,255,0.3); }
 
 /* Curated List on Home */
 .curated-badge {
@@ -119,7 +119,7 @@
 .upcoming-title { font-size: 12px; font-weight: 700; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-bottom: 4px; }
 .upcoming-date { font-size: 10px; color: var(--text-muted); font-weight: 600; }
 .upcoming-countdown { position: absolute; top: 8px; left: 8px; padding: 4px 10px; border-radius: 8px; background: rgba(10,10,10,0.8); backdrop-filter: blur(12px); font-size: 10px; font-weight: 800; color: var(--gold); border: 1px solid rgba(255,215,0,0.15); }
-.upcoming-remind { position: absolute; top: 8px; right: 8px; width: 30px; height: 30px; border-radius: 50%; background: rgba(10,10,10,0.65); backdrop-filter: blur(16px); border: 1px solid rgba(255,255,255,0.08); display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 14px; }
+.upcoming-remind { position: absolute; z-index: 2; top: 8px; right: 8px; width: 36px; height: 36px; color: white; border-radius: 50%; background: rgba(10,10,10,0.65); backdrop-filter: blur(16px); border: 1px solid rgba(255,255,255,0.08); display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 14px; }
 .upcoming-remind.active { background: var(--gold); border-color: var(--gold); }
 
 /* Recommendations */
@@ -178,10 +178,7 @@
 .library-empty-icon svg { width: 48px; height: 48px; opacity: 0.4; }
 .comments-empty-icon svg { width: 48px; height: 48px; opacity: 0.4; }
 .notif-empty-icon svg { width: 48px; height: 48px; opacity: 0.4; }
-.pending-icon svg { width: 64px; height: 64px; color: var(--gold); }
-.pending-status svg { width: 14px; height: 14px; }
 .player-error-icon svg { width: 48px; height: 48px; color: var(--gold); }
-.auth-logo svg { width: 48px; height: 48px; color: var(--accent); }
 .fallback-title svg { width: 16px; height: 16px; }
 .fallback-hint svg { width: 14px; height: 14px; flex-shrink: 0; }
 .fallback-btn-icon svg { width: 22px; height: 22px; }

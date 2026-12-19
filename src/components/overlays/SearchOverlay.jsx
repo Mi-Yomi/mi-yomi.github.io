@@ -92,9 +92,11 @@ function Results() {
         return <p className="catalog-search-message" role="status">Введите хотя бы два символа</p>;
     }
     if (!searchResults) return <p className="catalog-search-message" role="status">Ищем…</p>;
-    const failed = visible.filter(type => !searchResults[type]);
-    const found = visible.filter(type => searchResults[type]?.length);
-    if (!failed.length && !found.length) {
+    const pending = visible.filter(type => searchResults[type] === undefined);
+    const failed = visible.filter(type => searchResults[type] === null);
+    // Append a slower category below the results already under the pointer.
+    const found = Object.keys(searchResults).filter(type => visible.includes(type) && searchResults[type]?.length);
+    if (!pending.length && !failed.length && !found.length) {
         return <div className="catalog-search-message" role="status">{I.search}Ничего не найдено</div>;
     }
     return (
@@ -121,6 +123,11 @@ function Results() {
                     </section>
                 );
             })}
+            {pending.length > 0 && (
+                <p className="catalog-search-message" role="status">
+                    Ищем {pending.map(type => types[type].toLowerCase()).join(' и ')}…
+                </p>
+            )}
             {failed.length > 0 && (
                 <div className="catalog-search-message" role="alert">
                     Не удалось загрузить {failed.map(type => types[type].toLowerCase()).join(' и ')}
@@ -144,7 +151,7 @@ export default function SearchOverlay() {
     return (
         <div className="catalog-search">
             <div className="catalog-search-bar">
-                <h1 className={searching ? 'catalog-search-hidden' : undefined}>Поиск</h1>
+                <h1 className={searching ? 'sr-only' : undefined}>Поиск</h1>
                 {searching && (
                     <div className="catalog-search-types" role="group" aria-label="Тип контента">
                         {Object.entries(types).map(([id, label]) => (

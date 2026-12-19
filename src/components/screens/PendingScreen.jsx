@@ -1,13 +1,12 @@
-import { useApp } from '../../context/AppContext.jsx';
 import { I } from '../../lib/icons.jsx';
 
-export default function PendingScreen() {
+export default function PendingScreen({ auth }) {
   const {
     userProfile,
     refreshApprovalStatus,
     refreshingStatus,
     handleLogout,
-  } = useApp();
+  } = auth;
 
   const status = userProfile?.status || 'pending';
   const isPending = status === 'pending' || !status;

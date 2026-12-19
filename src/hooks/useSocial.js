@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/api/supabase.js';
 
 const DEV_BYPASS = import.meta.env.DEV && import.meta.env.VITE_DEV_BYPASS === 'on';
@@ -22,99 +22,164 @@ export default function useSocial(user, showToast) {
     const collections = useMemo(() => collectionRows.filter(row => row.user_id === user?.id), [collectionRows, user]);
     const [addToCollectionItem, setAddToCollectionItem] = useState(null);
 
-    // Reactions
-    const [myReactions, setMyReactions] = useState({});
-
     const unreadNotifCount = useMemo(() => notifications.filter(n => !n.is_read).length, [notifications]);
 
-    const loadFriends = useCallback(async (userId) => {
-        const { data: f } = await supabase.from('friendships').select('*, friend:friend_id(id, username, tag, avatar_url), user:user_id(id, username, tag, avatar_url)').or(`user_id.eq.${userId},friend_id.eq.${userId}`).eq('status', 'accepted');
-        if (f) setFriends(f.map(row => row.user_id === userId ? row.friend : row.user));
-        const { data: r } = await supabase.from('friendships').select('*, user:user_id(username, tag, avatar_url)').eq('friend_id', userId).eq('status', 'pending');
-        if (r) setFriendRequests(r.map(row => ({ ...row.user, requestId: row.id })));
+    const avatars = useRef(new Map());
+    const loadAvatar = useCallback(id => {
+        const cache = avatars.current;
+        if (!cache.has(id)) {
+            const result = supabase.from('profiles').select('avatar_url').eq('id', id).maybeSingle()
+                .then(({ data }) => {
+                    if (!data?.avatar_url) cache.delete(id);
+                    return data?.avatar_url;
+                });
+            cache.set(id, result);
+        }
+        return cache.get(id);
     }, []);
+    const directory = useRef(new Map());
+    const friendsVersion = useRef(0);
+    const activityVersion = useRef(0);
+    const profileVersion = useRef(0);
 
-    const loadFriendsActivity = useCallback(async (_userId) => {
-        const friendIds = friends.map(f => f.id);
-        if (friendIds.length === 0) { setFriendsActivity([]); return; }
-        const { data } = await supabase.from('history')
-            .select('*, profiles:user_id(username, avatar_url, hidden_items)')
-            .in('user_id', friendIds)
+    const loadFriends = useCallback(async (userId, refresh = true) => {
+        const version = ++friendsVersion.current;
+        const { data: rows, error } = await supabase.from('friendships').select('*')
+            .or(`user_id.eq.${userId},friend_id.eq.${userId}`);
+        if (version !== friendsVersion.current) return;
+        if (error) {
+            if (refresh) showToast('Не удалось загрузить друзей');
+            return;
+        }
+        const accepted = rows.filter(r => r.status === 'accepted');
+        const incoming = rows.filter(r => r.friend_id === userId && (!r.status || r.status === 'pending'));
+        const peer = row => row.user_id === userId ? row.friend_id : row.user_id;
+        const ids = [...new Set([...accepted, ...incoming].map(peer).filter(Boolean))];
+        const needed = refresh ? ids : ids.filter(id => !directory.current.has(id));
+        if (needed.length) {
+            const { data, error } = await supabase.from('profiles')
+                .select('id, username, tag, has_avatar').in('id', needed);
+            if (version !== friendsVersion.current) return;
+            if (error) {
+                if (refresh) showToast('Не удалось загрузить профили друзей');
+                return;
+            }
+            if (refresh) directory.current.clear();
+            data.forEach(profile => directory.current.set(profile.id, profile));
+        }
+        const contact = row => directory.current.get(peer(row));
+        setFriends(accepted.map(contact).filter(Boolean));
+        setFriendRequests(incoming.filter(contact).map(row => ({ ...contact(row), requestId: row.id })));
+    }, [showToast]);
+
+    const loadFriendsActivity = useCallback(async () => {
+        const version = ++activityVersion.current;
+        const contact = new Map(friends.map(f => [f.id, f]));
+        if (!contact.size) { setFriendsActivity([]); return; }
+        const { data } = await supabase.from('history').select('*')
+            .in('user_id', [...contact.keys()])
             .gte('watched_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())
             .order('watched_at', { ascending: false })
             .limit(20);
-        if (data) setFriendsActivity(data.filter((h) => !((h.profiles?.hidden_items) || []).includes(String(h.item_id))));
+        if (!data || version !== activityVersion.current) return;
+        setFriendsActivity(data.flatMap(h => {
+            const profiles = contact.get(h.user_id) || h.profiles;
+            if (profiles?.hidden_items?.includes(String(h.item_id))) return [];
+            return [profiles ? { ...h, profiles } : h];
+        }));
     }, [friends]);
 
     const loadFriendProfile = useCallback(async (friend) => {
+        const version = ++profileVersion.current;
         setViewingFriend(friend);
         setFriendData({ favorites: [], history: [], reviews: [], profile: null });
         setFriendLoadError(null);
-        try {
-            const profResult = await supabase.from('profiles').select('*').eq('id', friend.id).single();
-            let favResult = await supabase.from('favorites').select('*').eq('user_id', friend.id).order('created_at', { ascending: false });
-            if (favResult.error) favResult = await supabase.from('favorites').select('*').eq('user_id', friend.id);
-            let histResult = await supabase.from('history').select('*').eq('user_id', friend.id).order('watched_at', { ascending: false }).limit(50);
-            if (histResult.error) histResult = await supabase.from('history').select('*').eq('user_id', friend.id).limit(50);
-            let revResult = await supabase.from('reviews').select('*').eq('user_id', friend.id).order('created_at', { ascending: false });
-            if (revResult.error) revResult = await supabase.from('reviews').select('*').eq('user_id', friend.id);
-            const errors = [];
-            if (favResult.error) errors.push('favorites: ' + favResult.error.message);
-            if (histResult.error) errors.push('history: ' + histResult.error.message);
-            if (revResult.error) errors.push('reviews: ' + revResult.error.message);
-            if (errors.length > 0) {
-                console.warn('Friend data errors:', errors);
-                setFriendLoadError('Некоторые данные недоступны. Проверьте RLS-политики в Supabase.');
-            }
-            setFriendData({ favorites: favResult.data || [], history: histResult.data || [], reviews: revResult.data || [], profile: profResult.data || null });
-        } catch (e) {
-            console.error('Error loading friend profile:', e);
-            setFriendLoadError('Ошибка загрузки профиля друга: ' + e.message);
+        const [profile, favorites, history, reviews] = await Promise.all([
+            supabase.from('profiles').select('cover_url, manga_reading, hidden_items').eq('id', friend.id).single(),
+            supabase.from('favorites').select('*').eq('user_id', friend.id).order('created_at', { ascending: false }),
+            supabase.from('history').select('*').eq('user_id', friend.id).order('watched_at', { ascending: false }).limit(50),
+            supabase.from('reviews').select('*').eq('user_id', friend.id).order('created_at', { ascending: false }),
+        ]);
+        if (version !== profileVersion.current) return;
+        if ([profile, favorites, history, reviews].some(r => r.error)) {
+            setFriendLoadError('Часть данных не загрузилась. Откройте профиль ещё раз.');
+        }
+        if (profile.data) {
+            setFriendData({ favorites: favorites.data || [], history: history.data || [], reviews: reviews.data || [], profile: profile.data });
         }
     }, []);
 
+    const searchVersion = useRef(0);
     const searchUser = useCallback(async () => {
-        if (!friendSearch.includes('#')) return;
-        const [name, tag] = friendSearch.split('#');
-        const { data } = await supabase.from('profiles').select('*').ilike('username', name).eq('tag', tag).single();
+        const version = ++searchVersion.current;
+        const [name, tag] = friendSearch.trim().split('#');
+        if (!name?.trim() || !tag?.trim()) {
+            setSearchResult(null);
+            return showToast('Введите имя и номер через #');
+        }
+        const { data, error } = await supabase.from('profiles').select('id, username, tag, has_avatar')
+            .ilike('username', name.trim()).eq('tag', tag.trim()).single();
+        if (version !== searchVersion.current) return;
+        if (error) return showToast('Поиск недоступен. Попробуйте ещё раз');
         setSearchResult(data || 'not_found');
-    }, [friendSearch]);
+    }, [friendSearch, showToast]);
 
+    const friendSaving = useRef(false);
     const sendFriendRequest = useCallback(async (friendId) => {
-        if (!user) return;
-        await supabase.from('friendships').insert({ user_id: user.id, friend_id: friendId });
+        if (!user || friendSaving.current) return;
+        if (friendId === user.id) return showToast('Это ваш профиль');
+        if (friends.some(f => f.id === friendId)) return showToast('Уже в друзьях');
+        friendSaving.current = true;
+        const { error } = await supabase.from('friendships').insert({ user_id: user.id, friend_id: friendId, status: 'pending' });
+        friendSaving.current = false;
+        if (error) return showToast(error.status === 409 ? 'Заявка уже существует' : 'Не удалось отправить заявку');
         setSearchResult(null);
         setFriendSearch('');
+        showToast('Заявка отправлена');
         tg?.HapticFeedback?.notificationOccurred?.('success');
-    }, [user, tg]);
+    }, [user, tg, friends, showToast]);
 
-    const acceptFriend = useCallback(async (requestId) => {
-        await supabase.from('friendships').update({ status: 'accepted' }).eq('id', requestId);
-        tg?.HapticFeedback?.notificationOccurred?.('success');
-        if (user) loadFriends(user.id);
-    }, [user, tg, loadFriends]);
+    const respondToRequest = useCallback(async (id, accept) => {
+        if (!user || friendSaving.current) return;
+        friendSaving.current = true;
+        const table = supabase.from('friendships');
+        const query = accept ? table.update({ status: 'accepted' }) : table.delete();
+        const { error, count } = await query.eq('id', id).eq('friend_id', user.id);
+        friendSaving.current = false;
+        if (error) return showToast('Не удалось ответить на заявку');
+        if (count === 0) showToast('Заявка уже обработана');
+        else tg?.HapticFeedback?.notificationOccurred?.('success');
+        await loadFriends(user.id, false);
+    }, [user, tg, loadFriends, showToast]);
 
-    const declineFriend = useCallback(async (requestId) => {
-        await supabase.from('friendships').delete().eq('id', requestId);
-        if (user) loadFriends(user.id);
-    }, [user, loadFriends]);
+    const acceptFriend = id => respondToRequest(id, true);
+    const declineFriend = id => respondToRequest(id, false);
 
-    // Notifications
+    const noticeVersion = useRef(0);
+    const [noticeError, setNoticeError] = useState(false);
     const loadNotifications = useCallback(async () => {
         if (!user) return;
-        try {
-            const { data } = await supabase.from('notifications').select('*').eq('user_id', user.id).order('created_at', { ascending: false }).limit(50);
-            if (data) setNotifications(data);
-        } catch (e) { console.warn('Failed to load notifications:', e.message); }
+        const version = ++noticeVersion.current;
+        const { data, error } = await supabase.from('notifications').select('*').eq('user_id', user.id)
+            .order('created_at', { ascending: false }).limit(50);
+        if (version !== noticeVersion.current) return;
+        setNoticeError(!!error);
+        if (data) setNotifications(data);
     }, [user]);
 
-    const markAllNotificationsRead = useCallback(async () => {
-        if (!user) return;
-        try {
-            await supabase.from('notifications').update({ is_read: true }).eq('user_id', user.id).eq('is_read', false);
-            setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
-        } catch (e) { console.warn('Failed to mark notifications read:', e.message); }
-    }, [user]);
+    const markNotificationsRead = useCallback(async id => {
+        if (!user) return false;
+        let query = supabase.from('notifications').update({ is_read: true }).eq('user_id', user.id);
+        if (id) query = query.eq('id', id);
+        const { error, count } = await query.select('id');
+        if (error || count === 0) {
+            showToast('Не удалось отметить уведомления');
+            return false;
+        }
+        noticeVersion.current++;
+        setNotifications(prev => prev.map(n => (!id || n.id === id) ? { ...n, is_read: true } : n));
+        return true;
+    }, [user, showToast]);
 
     const loadCollections = useCallback(async () => {
         if (!user || DEV_BYPASS) return;
@@ -140,7 +205,7 @@ export default function useSocial(user, showToast) {
             }
             saved = data;
         }
-        setCollections(prev => id ? prev.map(c => c.id === id ? saved : c) : [saved, ...prev]);
+        setCollections(prev => id ? prev.map(c => c.id === id ? saved : c) : [saved, ...prev.filter(c => c.id !== saved.id)]);
         showToast(id ? 'Список обновлён' : 'Список создан');
         tg?.HapticFeedback?.notificationOccurred?.('success');
         return saved;
@@ -156,137 +221,21 @@ export default function useSocial(user, showToast) {
         showToast('Список удалён');
     }, [user, showToast]);
 
-    // Reactions
-    const loadMyReactions = useCallback(async () => {
-        if (!user) return;
-        try {
-            const { data } = await supabase.from('review_reactions').select('*').eq('user_id', user.id);
-            if (data) {
-                const map = {};
-                data.forEach(r => { map[r.review_id] = r.type; });
-                setMyReactions(map);
-            }
-        } catch (e) { console.warn('Failed to load reactions:', e.message); }
-    }, [user]);
-
-    const toggleReaction = useCallback(async (reviewId, type) => {
-        if (!user) return;
-        const current = myReactions[reviewId];
-        try {
-            if (current === type) {
-                await supabase.from('review_reactions').delete().eq('user_id', user.id).eq('review_id', reviewId);
-                setMyReactions(prev => { const n = { ...prev }; delete n[reviewId]; return n; });
-            } else {
-                await supabase.from('review_reactions').upsert({ user_id: user.id, review_id: reviewId, type }, { onConflict: 'user_id,review_id' });
-                setMyReactions(prev => ({ ...prev, [reviewId]: type }));
-            }
-            tg?.HapticFeedback?.impactOccurred?.('light');
-        } catch (e) { console.warn('Failed to toggle reaction:', e.message); }
-    }, [user, myReactions, tg]);
-
-    // --- Comments under reviews (flat threads). Optimistic updates:
-    // state updates immediately, Supabase write happens in the background.
-    const [reviewComments, setReviewComments] = useState({});               // reviewId -> comments[]
-    const [reviewCommentsLoading, setReviewCommentsLoading] = useState({}); // reviewId -> bool
-
-    const loadReviewComments = useCallback(async (reviewId) => {
-        setReviewCommentsLoading(prev => ({ ...prev, [reviewId]: true }));
-        try {
-            const { data } = await supabase.from('review_comments')
-                .select('*, profiles:user_id(username, tag, avatar_url), review_comment_likes(user_id)')
-                .eq('review_id', reviewId)
-                .order('created_at', { ascending: true });
-            if (data) {
-                setReviewComments(prev => ({
-                    ...prev,
-                    [reviewId]: data.map(({ review_comment_likes: likes, ...c }) => ({
-                        ...c,
-                        likedByMe: (likes || []).some(l => l.user_id === user?.id),
-                    })),
-                }));
-            }
-        } catch (e) { console.warn('Failed to load review comments:', e.message); }
-        setReviewCommentsLoading(prev => ({ ...prev, [reviewId]: false }));
-    }, [user]);
-
-    const addReviewComment = useCallback(async (reviewId, content, userProfile) => {
-        const text = (content || '').trim();
-        if (!user || !text) return false;
-        const tempId = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `local-${Date.now()}`;
-        const optimistic = {
-            id: tempId, review_id: reviewId, user_id: user.id, content: text,
-            likes_count: 0, likedByMe: false, created_at: new Date().toISOString(),
-            profiles: { username: userProfile?.username, tag: userProfile?.tag, avatar_url: userProfile?.avatar_url },
+    // The self-hosted API has no realtime transport. Avoid background traffic.
+    useEffect(() => {
+        if (!user || DEV_BYPASS) return;
+        const poll = () => {
+            if (document.hidden) return;
+            loadFriends(user.id, false);
+            loadNotifications();
         };
-        setReviewComments(prev => ({ ...prev, [reviewId]: [...(prev[reviewId] || []), optimistic] }));
-        const { data, error } = await supabase.from('review_comments')
-            .insert({ review_id: reviewId, user_id: user.id, content: text })
-            .select('*, profiles:user_id(username, tag, avatar_url)')
-            .single();
-        if (error) console.warn('Review comment insert failed (kept locally):', error.message);
-        else if (data) setReviewComments(prev => ({ ...prev, [reviewId]: (prev[reviewId] || []).map(c => (c.id === tempId ? { ...data, likedByMe: false } : c)) }));
-        tg?.HapticFeedback?.impactOccurred?.('light');
-        return true;
-    }, [user, tg]);
-
-    const deleteReviewComment = useCallback(async (reviewId, commentId) => {
-        setReviewComments(prev => ({ ...prev, [reviewId]: (prev[reviewId] || []).filter(c => c.id !== commentId) }));
-        const { error } = await supabase.from('review_comments').delete().eq('id', commentId);
-        if (error) console.warn('Review comment delete failed:', error.message);
-    }, []);
-
-    const toggleCommentLike = useCallback(async (reviewId, comment) => {
-        if (!user) return;
-        const liked = comment.likedByMe;
-        setReviewComments(prev => ({
-            ...prev,
-            [reviewId]: (prev[reviewId] || []).map(c => (c.id === comment.id
-                ? { ...c, likedByMe: !liked, likes_count: Math.max(0, (c.likes_count || 0) + (liked ? -1 : 1)) }
-                : c)),
-        }));
-        try {
-            if (liked) await supabase.from('review_comment_likes').delete().eq('comment_id', comment.id).eq('user_id', user.id);
-            else await supabase.from('review_comment_likes').insert({ comment_id: comment.id, user_id: user.id });
-            tg?.HapticFeedback?.impactOccurred?.('light');
-        } catch (e) { console.warn('Comment like failed:', e.message); }
-    }, [user, tg]);
-
-    // Supabase Realtime for notifications
-    useEffect(() => {
-        if (!user) return;
-        const channel = supabase
-            .channel('notifications-realtime')
-            .on('postgres_changes', {
-                event: 'INSERT', schema: 'public', table: 'notifications',
-                filter: `user_id=eq.${user.id}`,
-            }, (payload) => {
-                setNotifications(prev => [payload.new, ...prev]);
-            })
-            .subscribe();
-        return () => { supabase.removeChannel(channel); };
-    }, [user]);
-
-    // Supabase Realtime for friend requests
-    useEffect(() => {
-        if (!user) return;
-        const channel = supabase
-            .channel('friendships-realtime')
-            .on('postgres_changes', {
-                event: '*', schema: 'public', table: 'friendships',
-                filter: `friend_id=eq.${user.id}`,
-            }, () => { loadFriends(user.id); })
-            .on('postgres_changes', {
-                event: '*', schema: 'public', table: 'friendships',
-                filter: `user_id=eq.${user.id}`,
-            }, () => { loadFriends(user.id); })
-            .subscribe();
-        const friendInterval = setInterval(() => loadFriends(user.id), 60000);
-        return () => { supabase.removeChannel(channel); clearInterval(friendInterval); };
-    }, [user, loadFriends]);
+        const interval = setInterval(poll, 60000);
+        return () => clearInterval(interval);
+    }, [user, loadFriends, loadNotifications]);
 
     useEffect(() => {
-        if (user) loadFriendsActivity(user.id);
-    }, [user, friends, loadFriendsActivity]);
+        if (user) loadFriendsActivity();
+    }, [user, loadFriendsActivity]);
 
     return {
         friends, setFriends,
@@ -297,18 +246,14 @@ export default function useSocial(user, showToast) {
         friendData, setFriendData,
         friendLoadError, setFriendLoadError,
         friendsActivity, setFriendsActivity,
-        notifications, setNotifications,
+        notifications, noticeError,
         notifOpen, setNotifOpen,
         unreadNotifCount,
         collections, setCollections,
         addToCollectionItem, setAddToCollectionItem,
-        myReactions, setMyReactions,
-        loadFriends, loadFriendsActivity, loadFriendProfile,
+        loadAvatar, loadFriends, loadFriendsActivity, loadFriendProfile,
         searchUser, sendFriendRequest, acceptFriend, declineFriend,
-        loadNotifications, markAllNotificationsRead,
+        loadNotifications, markNotificationsRead,
         loadCollections, saveCollection, deleteCollection,
-        loadMyReactions, toggleReaction,
-        reviewComments, reviewCommentsLoading,
-        loadReviewComments, addReviewComment, deleteReviewComment, toggleCommentLike,
     };
 }

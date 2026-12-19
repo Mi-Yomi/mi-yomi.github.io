@@ -1,3 +1,4 @@
+import { animeSlides } from '../../../mobile/lib/discovery.js';
 import { useMemo } from 'react';
 import { useApp } from '../../context/AppContext.jsx';
 import { I } from '../../lib/icons.jsx';
@@ -14,8 +15,7 @@ export default function AnimeTab() {
         toggleWatchlist, watchlist,
     } = useApp();
 
-    const animeHeroItems = useMemo(() =>
-        [...animeSeries, ...animeMovies].filter(a => a.backdrop_path).slice(0, 5),
+    const animeHeroItems = useMemo(() => animeSlides(animeSeries, animeMovies),
         [animeSeries, animeMovies]
     );
 

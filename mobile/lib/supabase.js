@@ -5,10 +5,7 @@
  * (server/local-api.py). This module keeps the `supabase.*` call shape the
  * screens already use, so the rest of the app needs no changes.
  *
- * Differences from the real Supabase client, by design:
- *  - the session token lives in AsyncStorage, not in a Supabase session object;
- *  - realtime channels are stubs (the HADES API has no websocket);
- *  - storage is a stub (avatars are stored as data: URIs inside the profile).
+ * The API keeps its session token in the device's AsyncStorage.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Linking from 'expo-linking';
@@ -41,15 +38,22 @@ async function request(path, body = {}) {
     const headers = { 'Content-Type': 'application/json' };
     const t = await token();
     if (t) headers.Authorization = `Bearer ${t}`;
-    let res;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
     try {
-        res = await fetch(`${HADES_API_URL}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
+        const res = await fetch(`${HADES_API_URL}${path}`, {
+            method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal,
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json) {
+            return { data: null, error: { message: json?.error || `HTTP ${res.status}`, status: res.status }, count: null };
+        }
+        return { data: json.data ?? json, error: null, count: json.count ?? null };
     } catch {
         return { data: null, error: { message: 'Нет связи с сервером HADES.', status: 0 }, count: null };
+    } finally {
+        clearTimeout(timeout);
     }
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) return { data: null, error: { message: json.error || `HTTP ${res.status}`, status: res.status }, count: null };
-    return { data: json.data ?? json, error: null, count: json.count ?? null };
 }
 
 async function normalizeSession(payload) {
@@ -84,7 +88,7 @@ async function signInWithGoogle() {
         return { data: null, error: { message: 'Сервер не вернул токен входа.' } };
     }
     await setToken(String(accessToken));
-    const res = await request('/auth/session', {});
+    const res = await request('/auth/session', { include_profile: true });
     if (res.error) {
         await setToken('');
         return { data: null, error: res.error };
@@ -177,7 +181,7 @@ export const supabase = {
         },
 
         async signInWithPassword({ email, password }) {
-            const res = await request('/auth/signin', { email, password });
+            const res = await request('/auth/signin', { email, password, include_profile: true });
             if (res.error) return { data: null, error: res.error };
             const session = await normalizeSession(res.data);
             emit('SIGNED_IN', session);
@@ -185,11 +189,17 @@ export const supabase = {
         },
 
         async getSession() {
-            if (!(await token())) return { data: { session: null }, error: null };
-            const res = await request('/auth/session', {});
-            if (res.error) { await setToken(''); return { data: { session: null }, error: null }; }
-            const session = await normalizeSession(res.data);
-            return { data: { session }, error: null };
+            const previous = await token();
+            const empty = { data: { session: null }, error: null };
+            if (!previous) return empty;
+            const res = await request('/auth/session', { include_profile: true });
+            if (previous !== cachedToken) return empty;
+            if (res.error && res.error.status !== 401) return { ...empty, error: res.error };
+            if (res.error || !res.data?.session?.user) {
+                await setToken('');
+                return empty;
+            }
+            return { data: { session: res.data.session }, error: null };
         },
 
         onAuthStateChange(callback) {
@@ -216,17 +226,4 @@ export const supabase = {
 
     from(table) { return new QueryBuilder(table); },
 
-    // Avatars and covers are data: URIs inside the profile row; no object storage.
-    storage: {
-        from() {
-            return {
-                async upload() { return { data: null, error: { message: 'Хранилище файлов отключено; используется data: URI.' } }; },
-                getPublicUrl(path) { return { data: { publicUrl: path } }; },
-            };
-        },
-    },
-
-    // The HADES API has no realtime transport; screens fall back to polling on focus.
-    channel() { return { on() { return this; }, subscribe() { return this; } }; },
-    removeChannel() {},
 };

@@ -37,11 +37,12 @@
 .hero-carousel { position: relative; height: 58vh; max-height: 520px; margin-bottom: 28px; overflow: hidden; }
 .hero-slide { 
     position: absolute; inset: 0; opacity: 0; 
-    transition: opacity 0.9s ease-in-out;
+    transition: opacity 0.32s ease-in-out;
     pointer-events: none; cursor: pointer;
 }
 .hero-slide .hero-bg {
-    position: absolute; inset: -8px; background-size: cover; background-position: center 20%;
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: cover; object-position: center 20%;
     transform: scale(1.02);
     transition: transform 6s ease-out;
 }
@@ -50,31 +51,33 @@
 .hero-slide .hero-content { position: absolute; bottom: 28px; left: 16px; right: 16px; }
 .hero-slide.active { opacity: 1; pointer-events: auto; z-index: 2; }
 
-.hero-slide.active .hero-badge { animation: heroElementIn 0.5s var(--ease-out-expo) 0.15s both; }
-.hero-slide.active .hero-title { animation: heroElementIn 0.5s var(--ease-out-expo) 0.25s both; }
-.hero-slide.active .hero-meta { animation: heroElementIn 0.5s var(--ease-out-expo) 0.35s both; }
-.hero-slide.active .hero-overview { animation: heroElementIn 0.5s var(--ease-out-expo) 0.4s both; }
-.hero-slide.active .hero-btns { animation: heroElementIn 0.5s var(--ease-out-expo) 0.45s both; }
+.hero-slide.active .hero-badge,
+.hero-slide.active .hero-title,
+.hero-slide.active .hero-meta,
+.hero-slide.active .hero-overview { animation: heroElementIn 220ms var(--ease-out-expo) both; }
 
 @keyframes heroElementIn {
-    from { opacity: 0; transform: translateY(16px); }
+    from { opacity: .45; transform: translateY(5px); }
     to { opacity: 1; transform: translateY(0); }
 }
 
-.hero-dots { 
-    display: flex; justify-content: center; gap: 8px; 
-    position: absolute; bottom: 12px; left: 0; right: 0; z-index: 10;
+.hero-dots {
+    display: flex; justify-content: center; align-items: center; gap: 0;
+    position: absolute; bottom: 0; left: 0; right: 0; z-index: 10;
 }
-.hero-dot {
-    width: 8px; height: 8px; border-radius: 50%; 
-    background: rgba(255,255,255,0.3); border: none; cursor: pointer;
-    transition: all 0.3s var(--ease-out-expo); padding: 0;
+.hero-dot, .hero-cycle {
+    display: grid; place-items: center; width: 28px; height: 28px;
+    background: transparent; color: white; border: 0; cursor: pointer;
 }
-.hero-dot.active { 
-    width: 28px; border-radius: 4px; 
-    background: var(--accent); 
-    box-shadow: 0 0 10px var(--accent-glow);
+.hero-dot::before {
+    content: ''; display: block; width: 7px; height: 7px; border-radius: 8px;
+    background: rgba(255,255,255,.48); transition: transform .2s ease, background-color .2s ease;
 }
+.hero-dot.active::before { transform: scaleX(3); background: var(--accent); box-shadow: 0 0 6px var(--accent-glow); }
+.hero-cycle { border-radius: 50%; margin-left: 6px; background: #ffffff16; }
+.hero-cycle svg { width: 13px; height: 13px; }
+.hero-cycle:active svg { transform: scale(.86); }
+@media (prefers-reduced-motion: reduce) { .hero-cycle { display: none; } }
 .hero-btn.secondary.hero-list { width: auto; border-radius: 10px; padding: 14px 20px; }
 @media (max-width: 899px) {
     .hero-btn.secondary { width: 46px; padding: 0; justify-content: center; }

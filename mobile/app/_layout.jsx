@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { Stack, Redirect, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
-import { View, ActivityIndicator, StyleSheet } from 'react-native';
+import { View, Text, Pressable, ActivityIndicator, StyleSheet } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AuthProvider, useAuth } from '../providers/AuthProvider';
@@ -13,7 +13,7 @@ import { theme } from '../theme';
 SplashScreen.preventAutoHideAsync();
 
 function RootNavigator() {
-    const { user, loading, userProfile, isAdmin } = useAuth();
+    const { user, loading, userApproved, sessionError, restoreSession, logout } = useAuth();
     const segments = useSegments();
     const inAuth = segments[0] === '(auth)';
 
@@ -34,9 +34,16 @@ function RootNavigator() {
         );
     }
 
-    if (!user && !inAuth) return <Redirect href="/(auth)/login" />;
-    if (user && !isAdmin && userProfile?.status && userProfile.status !== 'approved' && !inAuth) return <Redirect href="/(auth)/pending" />;
-    if (user && userProfile && (isAdmin || !userProfile.status || userProfile.status === 'approved') && inAuth) return <Redirect href="/(tabs)" />;
+    if (sessionError) return (
+        <View style={styles.loader}>
+            <Text style={styles.message}>Не удалось загрузить профиль</Text>
+            <Pressable onPress={restoreSession}><Text style={styles.action}>Повторить</Text></Pressable>
+            <Pressable onPress={logout}><Text style={styles.action}>Выйти</Text></Pressable>
+        </View>
+    );
+    if (!user && (!inAuth || segments[1] === 'pending')) return <Redirect href="/(auth)/login" />;
+    if (user && !userApproved && segments[1] !== 'pending') return <Redirect href="/(auth)/pending" />;
+    if (userApproved && inAuth) return <Redirect href="/(tabs)" />;
 
     return (
         <Stack screenOptions={{
@@ -55,17 +62,24 @@ function RootNavigator() {
     );
 }
 
+function AccountSession() {
+    const { userApproved, user } = useAuth();
+    return (
+        <DataProvider key={userApproved ? user.id : 'guest'}>
+            <SocialProvider>
+                <StatusBar style="light" />
+                <RootNavigator />
+            </SocialProvider>
+        </DataProvider>
+    );
+}
+
 export default function RootLayout() {
     return (
         <GestureHandlerRootView style={styles.root}>
             <SafeAreaProvider>
                 <AuthProvider>
-                    <DataProvider>
-                        <SocialProvider>
-                            <StatusBar style="light" />
-                            <RootNavigator />
-                        </SocialProvider>
-                    </DataProvider>
+                    <AccountSession />
                 </AuthProvider>
             </SafeAreaProvider>
         </GestureHandlerRootView>
@@ -73,6 +87,8 @@ export default function RootLayout() {
 }
 
 const styles = StyleSheet.create({
+    message: { color: theme.text, marginBottom: 16 },
+    action: { color: theme.text, padding: 16, fontWeight: '700' },
     root: { flex: 1, backgroundColor: theme.bg },
     loader: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: theme.bg },
 });

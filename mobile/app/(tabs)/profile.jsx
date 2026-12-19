@@ -1,15 +1,15 @@
 import { useState } from 'react';
-import { Alert, View, Text, ScrollView, Pressable, StyleSheet, TextInput } from 'react-native';
+import { Alert, View, Text, ScrollView, Pressable, StyleSheet, TextInput, Modal, KeyboardAvoidingView, Platform } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Image as ExpoImage } from 'expo-image';
 import { useAuth } from '../../providers/AuthProvider';
 import { useData } from '../../providers/DataProvider';
 import { useSocial } from '../../providers/SocialProvider';
+import StatusPicker from '../../components/components/StatusPicker';
 import MediaCard from '../../components/components/MediaCard';
 import { theme } from '../../theme';
 import { LIBRARY_STATUSES } from '../../lib/libraryStatuses';
-import { IMG } from '../../lib/config';
 import { ratingColor, getAvatarUrl, getCoverUrl } from '../../lib/utils';
 
 const TABS = [
@@ -27,8 +27,8 @@ export default function ProfileScreen() {
     const router = useRouter();
     const insets = useSafeAreaInsets();
     const { user, userProfile, logout, isAdmin, updateUsername } = useAuth();
-    const { favorites, history, reviews, library, libraryByStatus, libraryCounts, clearHistory, sortItems, setItemStatus } = useData();
-    const { friends, friendRequests, friendSearch, setFriendSearch, searchResult, setSearchResult, searchUser, sendFriendRequest, loadFriendProfile, acceptFriend, declineFriend, collections, saveCollection, deleteCollection } = useSocial();
+    const { favorites, history, reviews, libraryByStatus, libraryCounts, clearHistory, sortItems } = useData();
+    const { friends, friendRequests, friendSearch, setFriendSearch, searchResult, searchUser, sendFriendRequest, acceptFriend, declineFriend, collections, saveCollection, deleteCollection } = useSocial();
     const [profileTab, setProfileTab] = useState('favorites');
     const [librarySort, setLibrarySort] = useState('date');
     const [nameEditOpen, setNameEditOpen] = useState(false);
@@ -37,10 +37,6 @@ export default function ProfileScreen() {
     const [colModalTitle, setColModalTitle] = useState('');
     const [colModalEditId, setColModalEditId] = useState(null);
     const [statusPickerItem, setStatusPickerItem] = useState(null);
-
-    const searchUserHandler = () => {
-        if (friendSearch.includes('#')) searchUser();
-    };
 
     return (
         <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
@@ -114,11 +110,11 @@ export default function ProfileScreen() {
                 })}
 
                 {profileTab === 'favorites' && (favorites?.length > 0 ? (
-                    <View style={styles.grid}>{sortItems(favorites, librarySort).map(f => <MediaCard key={f.item_id} item={{ ...f, id: f.item_id }} width={120} />)}</View>
+                    <View style={styles.grid}>{sortItems(favorites, librarySort).map(f => <MediaCard key={f.media_type + ':' + f.item_id} item={{ ...f, id: f.item_id }} width={120} />)}</View>
                 ) : <View style={styles.empty}><Text style={styles.emptyIcon}>❤️</Text><Text style={styles.emptyText}>Пока ничего не добавлено</Text></View>)}
 
                 {profileTab === 'history' && (history?.length > 0 ? (
-                    <View style={styles.grid}>{sortItems(history, librarySort).map(h => <MediaCard key={h.item_id} item={{ ...h, id: h.item_id }} width={120} />)}</View>
+                    <View style={styles.grid}>{sortItems(history, librarySort).map(h => <MediaCard key={h.media_type + ':' + h.item_id} item={{ ...h, id: h.item_id }} width={120} />)}</View>
                 ) : <View style={styles.empty}><Text style={styles.emptyIcon}>🕐</Text><Text style={styles.emptyText}>История пуста</Text></View>)}
 
                 {profileTab === 'reviews' && (reviews?.length > 0 ? reviews.map(r => (
@@ -151,7 +147,7 @@ export default function ProfileScreen() {
                     <View>
                         <View style={styles.friendSearch}>
                             <TextInput style={styles.friendInput} placeholder="Ник#Тег" placeholderTextColor={theme.textMuted} value={friendSearch} onChangeText={setFriendSearch} />
-                            <Pressable onPress={searchUserHandler} style={styles.friendSearchBtn}><Text style={styles.friendSearchText}>Найти</Text></Pressable>
+                            <Pressable onPress={searchUser} style={styles.friendSearchBtn}><Text style={styles.friendSearchText}>Найти</Text></Pressable>
                         </View>
                         {searchResult && searchResult !== 'not_found' && (
                             <View style={styles.friendCard}>
@@ -162,7 +158,7 @@ export default function ProfileScreen() {
                         )}
                         {searchResult === 'not_found' && <Text style={styles.notFound}>Не найден</Text>}
                         {friends?.map(f => (
-                            <Pressable key={f.id} onPress={() => { loadFriendProfile(f); router.push({ pathname: '/friend-profile', params: { friendId: f.id } }); }} style={styles.friendCard}>
+                            <Pressable key={f.id} onPress={() => router.push({ pathname: '/friend-profile', params: { friendId: f.id } })} style={styles.friendCard}>
                                 {f.avatar_url ? <ExpoImage source={{ uri: getAvatarUrl(f.avatar_url) || f.avatar_url }} style={styles.friendAvatar} contentFit="cover" /> : <View style={[styles.friendAvatar, styles.friendAvatarPlaceholder]}><Text style={styles.friendAvatarText}>{f.username?.[0]?.toUpperCase()}</Text></View>}
                                 <Text style={styles.friendName}>{f.username}#{f.tag}</Text>
                             </Pressable>
@@ -193,43 +189,37 @@ export default function ProfileScreen() {
             </View>
 
             {nameEditOpen && (
-                <View style={styles.modalOverlay}>
-                    <View style={styles.modal}>
-                        <Text style={styles.modalTitle}>Сменить имя</Text>
-                        <TextInput style={styles.modalInput} value={newUsername} onChangeText={setNewUsername} placeholder="Имя" placeholderTextColor={theme.textMuted} />
-                        <View style={styles.modalActions}>
-                            <Pressable onPress={() => setNameEditOpen(false)} style={styles.modalBtn}><Text>Отмена</Text></Pressable>
-                            <Pressable onPress={async () => { await updateUsername(newUsername); setNameEditOpen(false); }} style={[styles.modalBtn, styles.modalBtnPrimary]}><Text style={styles.modalBtnPrimaryText}>Сохранить</Text></Pressable>
+                <Modal transparent animationType="fade" onRequestClose={() => setNameEditOpen(false)}>
+                    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalOverlay}>
+                        <View style={styles.modal}>
+                            <Text style={styles.modalTitle}>Сменить имя</Text>
+                            <TextInput style={styles.modalInput} value={newUsername} onChangeText={setNewUsername} placeholder="Имя" placeholderTextColor={theme.textMuted} />
+                            <View style={styles.modalActions}>
+                                <Pressable onPress={() => setNameEditOpen(false)} style={styles.modalBtn}><Text style={{ color: theme.text }}>Отмена</Text></Pressable>
+                                <Pressable onPress={async () => { if (await updateUsername(newUsername)) setNameEditOpen(false); }} style={[styles.modalBtn, styles.modalBtnPrimary]}><Text style={styles.modalBtnPrimaryText}>Сохранить</Text></Pressable>
+                            </View>
                         </View>
-                    </View>
-                </View>
+                    </KeyboardAvoidingView>
+                </Modal>
             )}
 
             {colModalOpen && (
-                <View style={styles.modalOverlay}>
-                    <View style={styles.modal}>
-                        <Text style={styles.modalTitle}>{colModalEditId ? 'Переименовать' : 'Новая коллекция'}</Text>
-                        <TextInput style={styles.modalInput} value={colModalTitle} onChangeText={setColModalTitle} placeholder="Название" placeholderTextColor={theme.textMuted} />
-                        <View style={styles.modalActions}>
-                            <Pressable onPress={() => setColModalOpen(false)} style={styles.modalBtn}><Text>Отмена</Text></Pressable>
-                            <Pressable onPress={async () => { const col = collections?.find(c => c.id === colModalEditId); if (await saveCollection(colModalTitle, col?.items || [], colModalEditId)) setColModalOpen(false); else Alert.alert('Не удалось сохранить коллекцию'); }} style={[styles.modalBtn, styles.modalBtnPrimary]}><Text style={styles.modalBtnPrimaryText}>Сохранить</Text></Pressable>
+                <Modal transparent animationType="fade" onRequestClose={() => setColModalOpen(false)}>
+                    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalOverlay}>
+                        <View style={styles.modal}>
+                            <Text style={styles.modalTitle}>{colModalEditId ? 'Переименовать' : 'Новая коллекция'}</Text>
+                            <TextInput style={styles.modalInput} value={colModalTitle} onChangeText={setColModalTitle} placeholder="Название" placeholderTextColor={theme.textMuted} />
+                            <View style={styles.modalActions}>
+                                <Pressable onPress={() => setColModalOpen(false)} style={styles.modalBtn}><Text style={{ color: theme.text }}>Отмена</Text></Pressable>
+                                <Pressable onPress={async () => { const col = collections?.find(c => c.id === colModalEditId); if (await saveCollection(colModalTitle, col?.items || [], colModalEditId)) setColModalOpen(false); else Alert.alert('Не удалось сохранить коллекцию'); }} style={[styles.modalBtn, styles.modalBtnPrimary]}><Text style={styles.modalBtnPrimaryText}>Сохранить</Text></Pressable>
+                            </View>
                         </View>
-                    </View>
-                </View>
+                    </KeyboardAvoidingView>
+                </Modal>
             )}
 
             {statusPickerItem && (
-                <Pressable style={styles.modalOverlay} onPress={() => setStatusPickerItem(null)}>
-                    <View style={styles.statusModal} onStartShouldSetResponder={() => true}>
-                        <Text style={styles.modalTitle}>Статус</Text>
-                        {LIBRARY_STATUSES.map(s => (
-                            <Pressable key={s.id} onPress={async () => { if (await setItemStatus(statusPickerItem, statusPickerItem.media_type, s.id)) setStatusPickerItem(null); }} style={[styles.statusOption, { borderColor: s.color }]}>
-                                <Text style={[styles.statusOptionText, { color: s.color }]}>{s.icon} {s.label}</Text>
-                            </Pressable>
-                        ))}
-                        <Pressable onPress={() => setStatusPickerItem(null)} style={styles.modalBtn}><Text>Отмена</Text></Pressable>
-                    </View>
-                </Pressable>
+                <StatusPicker item={statusPickerItem} type={statusPickerItem.media_type} onClose={() => setStatusPickerItem(null)} />
             )}
         </ScrollView>
     );
@@ -306,7 +296,7 @@ const styles = StyleSheet.create({
     settingsValue: { color: theme.textMuted, fontSize: 12 },
     adminItem: { borderWidth: 1, borderColor: 'rgba(255,171,0,0.3)' },
     logoutItem: { backgroundColor: 'rgba(229,9,20,0.15)' },
-    modalOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', alignItems: 'center', zIndex: 100 },
+    modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', alignItems: 'center', zIndex: 100 },
     modal: { width: '85%', backgroundColor: theme.surface, borderRadius: 20, padding: 24 },
     modalTitle: { fontSize: 18, fontWeight: '800', color: theme.text, marginBottom: 16 },
     modalInput: { backgroundColor: theme.bg, borderRadius: 12, padding: 14, color: theme.text, marginBottom: 20 },
@@ -314,7 +304,4 @@ const styles = StyleSheet.create({
     modalBtn: { flex: 1, padding: 14, backgroundColor: theme.surface2, borderRadius: 12, alignItems: 'center' },
     modalBtnPrimary: { backgroundColor: theme.accent },
     modalBtnPrimaryText: { color: '#fff', fontWeight: '700' },
-    statusModal: { width: '85%', backgroundColor: theme.surface, borderRadius: 20, padding: 24 },
-    statusOption: { padding: 16, borderRadius: 12, borderWidth: 1, marginBottom: 8 },
-    statusOptionText: { fontSize: 15, fontWeight: '700' },
 });

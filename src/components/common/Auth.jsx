@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import TelegramButton from './TelegramButton.jsx';
-import { supabase } from '../../lib/appConstants.jsx';
+import { supabase } from '../../lib/api/supabase.js';
 import { I } from '../../lib/icons.jsx';
+import { warmHome } from '../../lib/api/tmdb.js';
 
-export default function Auth() {
+export default function Auth({ onPrepare }) {
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
@@ -23,6 +24,7 @@ export default function Auth() {
                 if (error) throw error;
                 setMsg('Аккаунт создан! Теперь войдите с этим email и паролем.'); setMode('login');
             } else {
+                warmHome();
                 const { error } = await supabase.auth.signInWithPassword({ email, password });
                 if (error) throw error;
             }
@@ -38,7 +40,7 @@ export default function Auth() {
     };
 
     return (
-        <main className="auth-container fade-in">
+        <main className="auth-container" onFocusCapture={onPrepare}>
             <div className="auth-logo">{I.film}</div>
             <h1 className="auth-title">HADES</h1>
             <p className="auth-subtitle">Твой личный кинотеатр</p>

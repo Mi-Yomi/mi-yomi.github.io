@@ -11,7 +11,7 @@ export default function Section({ title, icon, items, onSelect, onFav, favorites
             <ScrollRow>
                 {!items?.length
                     ? <SkeletonCards count={5} />
-                    : items.map((m, index) => <Card key={m.media_type + ':' + m.id} index={index} item={m} onSelect={onSelect} onFav={onFav} isFav={!!savedTitle(favorites, m, m.media_type || type)} type={type} onBookmark={onBookmark} isBookmarked={!!savedTitle(wl, m, m.media_type || type)} />)
+                    : items.map(m => <Card key={(m.media_type || type) + ':' + m.id} item={m} onSelect={onSelect} onFav={onFav} isFav={!!savedTitle(favorites, m, m.media_type || type)} type={type} onBookmark={onBookmark} isBookmarked={!!savedTitle(wl, m, m.media_type || type)} />)
                 }
             </ScrollRow>
         </div>
