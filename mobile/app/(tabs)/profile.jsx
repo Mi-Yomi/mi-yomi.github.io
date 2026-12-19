@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { View, Text, ScrollView, Pressable, StyleSheet, TextInput } from 'react-native';
+import { Alert, View, Text, ScrollView, Pressable, StyleSheet, TextInput } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Image as ExpoImage } from 'expo-image';
@@ -27,8 +27,8 @@ export default function ProfileScreen() {
     const router = useRouter();
     const insets = useSafeAreaInsets();
     const { user, userProfile, logout, isAdmin, updateUsername } = useAuth();
-    const { favorites, history, reviews, library, libraryByStatus, libraryCounts, collections, sortItems, setItemStatus } = useData();
-    const { friends, friendRequests, friendSearch, setFriendSearch, searchResult, setSearchResult, searchUser, sendFriendRequest, loadFriendProfile, acceptFriend, declineFriend, saveCollection, deleteCollection } = useSocial();
+    const { favorites, history, reviews, library, libraryByStatus, libraryCounts, clearHistory, sortItems, setItemStatus } = useData();
+    const { friends, friendRequests, friendSearch, setFriendSearch, searchResult, setSearchResult, searchUser, sendFriendRequest, loadFriendProfile, acceptFriend, declineFriend, collections, saveCollection, deleteCollection } = useSocial();
     const [profileTab, setProfileTab] = useState('favorites');
     const [librarySort, setLibrarySort] = useState('date');
     const [nameEditOpen, setNameEditOpen] = useState(false);
@@ -185,7 +185,7 @@ export default function ProfileScreen() {
                 {profileTab === 'settings' && (
                     <View style={styles.settings}>
                         <View style={styles.settingsItem}><Text style={styles.settingsIcon}>📧</Text><Text style={styles.settingsLabel}>Email</Text><Text style={styles.settingsValue}>{user?.email}</Text></View>
-                        <Pressable onPress={() => { if (confirm('Очистить историю?')) { /* TODO */ } }} style={styles.settingsItem}><Text style={styles.settingsIcon}>🗑️</Text><Text style={styles.settingsLabel}>Очистить историю</Text></Pressable>
+                        <Pressable onPress={clearHistory} style={styles.settingsItem}><Text style={styles.settingsIcon}>🗑️</Text><Text style={styles.settingsLabel}>Очистить историю</Text></Pressable>
                         {isAdmin && <View style={[styles.settingsItem, styles.adminItem]}><Text style={styles.settingsIcon}>👑</Text><Text style={styles.settingsLabel}>Админ (скоро)</Text></View>}
                         <Pressable onPress={logout} style={[styles.settingsItem, styles.logoutItem]}><Text style={styles.settingsIcon}>🚪</Text><Text style={styles.settingsLabel}>Выйти</Text></Pressable>
                     </View>
@@ -212,7 +212,7 @@ export default function ProfileScreen() {
                         <TextInput style={styles.modalInput} value={colModalTitle} onChangeText={setColModalTitle} placeholder="Название" placeholderTextColor={theme.textMuted} />
                         <View style={styles.modalActions}>
                             <Pressable onPress={() => setColModalOpen(false)} style={styles.modalBtn}><Text>Отмена</Text></Pressable>
-                            <Pressable onPress={async () => { const col = collections?.find(c => c.id === colModalEditId); await saveCollection(colModalTitle, col?.items || [], colModalEditId); setColModalOpen(false); }} style={[styles.modalBtn, styles.modalBtnPrimary]}><Text style={styles.modalBtnPrimaryText}>Сохранить</Text></Pressable>
+                            <Pressable onPress={async () => { const col = collections?.find(c => c.id === colModalEditId); if (await saveCollection(colModalTitle, col?.items || [], colModalEditId)) setColModalOpen(false); else Alert.alert('Не удалось сохранить коллекцию'); }} style={[styles.modalBtn, styles.modalBtnPrimary]}><Text style={styles.modalBtnPrimaryText}>Сохранить</Text></Pressable>
                         </View>
                     </View>
                 </View>

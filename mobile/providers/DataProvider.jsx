@@ -151,6 +151,19 @@ export function DataProvider({ children }) {
         setHistory(prev => [localItem, ...prev.filter(h => h.item_id !== itemId)].slice(0, 50));
     }, [user]);
 
+    const clearHistory = useCallback(() => {
+        if (!user) return;
+        Alert.alert('Очистить историю просмотров?', 'Это действие нельзя отменить.', [
+            { text: 'Отмена', style: 'cancel' },
+            { text: 'Очистить', style: 'destructive', onPress: async () => {
+                const { error } = await supabase.from('history').delete().eq('user_id', user.id);
+                if (error) return Alert.alert('Не удалось очистить историю', 'Попробуйте ещё раз.');
+                setHistory([]);
+                setForYou([]);
+            } },
+        ]);
+    }, [user]);
+
     const getItemStatus = useCallback((itemId, type = 'movie') =>
         library.find(l => String(l.item_id) === String(itemId) && l.media_type === type)?.status || null,
     [library]);
@@ -211,10 +224,10 @@ export function DataProvider({ children }) {
     const value = useMemo(() => ({
         trending, popular, topRated, tvPopular, tvTop, tvOnAir, animeMovies, animeSeries, upcoming, forYou,
         favorites, history, watchlist, reviews, library, curatedLists, dataLoading,
-        toggleFavorite, toggleWatchlist, setItemStatus, getItemStatus, addToHistory,
+        clearHistory, toggleFavorite, toggleWatchlist, setItemStatus, getItemStatus, addToHistory,
         loadCatalog, loadUserData, loadForYou, fetchMoodResults, loadCuratedLists,
         sortItems, libraryByStatus, libraryCounts,
-    }), [trending, popular, topRated, tvPopular, tvTop, tvOnAir, animeMovies, animeSeries, upcoming, forYou, favorites, history, watchlist, reviews, library, curatedLists, dataLoading, toggleFavorite, toggleWatchlist, setItemStatus, getItemStatus, addToHistory, sortItems, libraryByStatus, libraryCounts]);
+    }), [trending, popular, topRated, tvPopular, tvTop, tvOnAir, animeMovies, animeSeries, upcoming, forYou, favorites, history, watchlist, reviews, library, curatedLists, dataLoading, clearHistory, toggleFavorite, toggleWatchlist, setItemStatus, getItemStatus, addToHistory, sortItems, libraryByStatus, libraryCounts]);
 
     return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
 }

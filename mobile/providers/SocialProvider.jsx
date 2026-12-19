@@ -1,3 +1,4 @@
+import { Alert } from 'react-native';
 import { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from './AuthProvider';
@@ -53,17 +54,22 @@ export function SocialProvider({ children }) {
     const saveCollection = useCallback(async (title, items, id = null) => {
         if (!user || !title.trim()) return;
         try {
-            if (id) await supabase.from('user_collections').update({ title, items }).eq('id', id);
-            else await supabase.from('user_collections').insert({ user_id: user.id, title, items: items || [], is_public: true });
+            const query = supabase.from('user_collections');
+            const { error } = id
+                ? await query.update({ title: title.trim(), items }).eq('id', id).eq('user_id', user.id)
+                : await query.insert({ user_id: user.id, title: title.trim(), items: items || [], is_public: true });
+            if (error) return false;
             loadCollections();
             return true;
         } catch { return false; }
     }, [user, loadCollections]);
 
     const deleteCollection = useCallback(async (id) => {
-        await supabase.from('user_collections').delete().eq('id', id);
+        if (!user) return;
+        const { error } = await supabase.from('user_collections').delete().eq('id', id).eq('user_id', user.id);
+        if (error) return Alert.alert('Не удалось удалить коллекцию');
         loadCollections();
-    }, [loadCollections]);
+    }, [user, loadCollections]);
 
     const acceptFriend = useCallback(async (requestId) => {
         await supabase.from('friendships').update({ status: 'accepted' }).eq('id', requestId);
