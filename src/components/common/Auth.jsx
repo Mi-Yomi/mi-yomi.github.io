@@ -1,10 +1,8 @@
 import { useState } from 'react';
-import { useApp } from '../../context/AppContext.jsx';
 import { supabase } from '../../lib/appConstants.jsx';
 import { I } from '../../lib/icons.jsx';
 
 export default function Auth() {
-    const { setUser } = useApp();
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
@@ -22,9 +20,8 @@ export default function Auth() {
                 if (error) throw error;
                 setMsg('Аккаунт создан! Теперь войдите с этим email и паролем.'); setMode('login');
             } else {
-                const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+                const { error } = await supabase.auth.signInWithPassword({ email, password });
                 if (error) throw error;
-                if (data.session) setUser(data.session.user);
             }
         } catch (err) { setError(err.message); } finally { setLoading(false); }
     };
@@ -32,9 +29,8 @@ export default function Auth() {
     const handleGoogleAuth = async () => {
         setLoading(true); setError(null); setMsg(null);
         try {
-            const { data, error } = await supabase.auth.signInWithOAuth({ provider: 'google' });
+            const { error } = await supabase.auth.signInWithOAuth({ provider: 'google' });
             if (error) throw error;
-            if (data?.session) setUser(data.session.user);
         } catch (err) { setError(err.message); } finally { setLoading(false); }
     };
 

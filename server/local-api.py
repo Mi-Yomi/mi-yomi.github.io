@@ -333,6 +333,23 @@ def get_profile(c, user_id):
         return None
 
 
+def session_response(c, row, token, body):
+    user = public_user(row)
+    session = {'access_token': token, 'user': user}
+    # Only the authenticated account can supply the profile for this session.
+    if body.get('include_profile') is True:
+        profile = get_profile(c, user['id'])
+        if profile is not None and profile.get('id') == user['id']:
+            images = []
+            for field in ('avatar_url', 'cover_url'):
+                value = profile.get(field)
+                if isinstance(value, str) and value.startswith('data:'):
+                    images.append(field)
+                    del profile[field]
+            session.update(profile=profile, deferred_images=images)
+    return {'session': session, 'user': user}
+
+
 def is_admin_user(c, user):
     if is_admin_email(user['email']):
         return True
@@ -369,6 +386,15 @@ def load_rows(c, table):
             item['id'] = r['id']
         out.append(item)
     return out
+
+
+def query_rows(c, table, body):
+    if table == 'profiles':
+        for f in body.get('filters') or []:
+            if f.get('op') == 'eq' and f.get('key') == 'id':
+                profile = get_profile(c, f.get('value'))
+                return apply_query([profile] if profile is not None else [], body)
+    return apply_query(load_rows(c, table), body)
 
 
 def match_filter(row, f):
@@ -522,8 +548,11 @@ def handle_query(c, user, body):
     uid = str(user['id'])
 
     if action == 'select':
-        rows, count = apply_query(load_rows(c, table), body)
+        rows, count = query_rows(c, table, body)
         rows = expand_embeds(c, rows, body.get('select'))
+        field = body.get('select')
+        if table == 'profiles' and field in ('avatar_url', 'cover_url', 'manga_state'):
+            rows = [{field: row.get(field)} for row in rows]
         return 200, {'data': rows, 'count': count}
 
     admin = is_admin_user(c, user)
@@ -555,7 +584,7 @@ def handle_query(c, user, body):
         return 200, {'data': saved, 'count': len(saved)}
 
     if action == 'update':
-        rows, _ = apply_query(load_rows(c, table), body)
+        rows, _ = query_rows(c, table, body)
         if not admin and any(not _owned(r, rule, uid) for r in rows):
             return 403, {'error': 'Forbidden: not your row'}
         patch = dict(body.get('values') or {})
@@ -567,6 +596,8 @@ def handle_query(c, user, body):
         for r in rows:
             r.update(patch)
             updated.append(upsert_row(c, table, r))
+        if table == 'profiles' and body.get('select') == 'id':
+            updated = [{'id': row['id']} for row in updated]
         return 200, {'data': updated, 'count': len(updated)}
 
     if action == 'delete':
@@ -689,7 +720,7 @@ class Handler(BaseHTTPRequestHandler):
         return 'https://mi-yomi.github.io'
 
     def _send(self, status=200, payload=None):
-        data = json.dumps(payload if payload is not None else {}, ensure_ascii=False).encode('utf-8')
+        data = b'' if status == 204 else json.dumps(payload if payload is not None else {}, ensure_ascii=False).encode('utf-8')
         self.send_response(status)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Access-Control-Allow-Origin', self._origin())
@@ -697,7 +728,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         self.send_header('Cache-Control', 'no-store')
-        self.send_header('Content-Length', str(len(data)))
+        if status == 204:
+            self.send_header('Access-Control-Max-Age', '600')
+        else:
+            self.send_header('Content-Length', str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
@@ -708,7 +742,7 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n).decode('utf-8'))
 
     def do_OPTIONS(self):
-        self._send(204, {})
+        self._send(204)
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -806,6 +840,8 @@ class Handler(BaseHTTPRequestHandler):
                         'status': default_status(email), 'is_admin': is_admin_email(email), 'created_at': created,
                     }
                     upsert_row(c, 'profiles', profile)
+                    # The browser can send the next request as soon as it gets the response.
+                    c.commit()
                     self._send(200, {'user': {'id': user_id, 'email': email}})
                     return
 
@@ -817,7 +853,8 @@ class Handler(BaseHTTPRequestHandler):
                         self._send(401, {'error': 'Неверный email или пароль.'})
                         return
                     token = make_session(c, row['id'])
-                    self._send(200, {'session': {'access_token': token, 'user': public_user(row)}, 'user': public_user(row)})
+                    c.commit()
+                    self._send(200, session_response(c, row, token, body))
                     return
 
                 if path == '/api/auth/session':
@@ -826,13 +863,14 @@ class Handler(BaseHTTPRequestHandler):
                         self._send(200, {'session': None})
                         return
                     token = (self.headers.get('authorization') or '').split(' ', 1)[1]
-                    self._send(200, {'session': {'access_token': token, 'user': public_user(row)}, 'user': public_user(row)})
+                    self._send(200, session_response(c, row, token.strip(), body))
                     return
 
                 if path == '/api/auth/signout':
                     auth = self.headers.get('authorization') or ''
                     if auth.lower().startswith('bearer '):
                         c.execute('delete from sessions where token=?', (auth.split(' ', 1)[1].strip(),))
+                        c.commit()
                     self._send(200, {'ok': True})
                     return
 
@@ -840,7 +878,8 @@ class Handler(BaseHTTPRequestHandler):
                     claims = verify_firebase_id_token(body.get('idToken') or '')
                     row = get_or_create_firebase_user(c, claims)
                     token = make_session(c, row['id'])
-                    self._send(200, {'session': {'access_token': token, 'user': public_user(row)}, 'user': public_user(row)})
+                    c.commit()
+                    self._send(200, session_response(c, row, token, body))
                     return
 
                 if path == '/api/query':

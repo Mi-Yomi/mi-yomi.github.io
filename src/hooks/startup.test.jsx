@@ -51,6 +51,47 @@ it('creates a missing profile only after an empty read and honours its approval 
     expect(result.current.userApproved).toBe(false);
 });
 
+it('starts on a compact session, then loads only the artwork currently needed', async () => {
+    localStorage.setItem(key, 'saved');
+    let finish;
+    const fetch = vi.fn()
+        .mockResolvedValueOnce(Response.json({ session: {
+            user, profile: { ...user, status: 'approved', username: 'Alice' },
+            deferred_images: ['avatar_url', 'cover_url'],
+        } }))
+        .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+        .mockResolvedValueOnce(Response.json({ data: [{ cover_url: 'cover' }] }));
+    vi.stubGlobal('fetch', fetch);
+    const { result, rerender } = renderHook(tab => useAuth(tab), { initialProps: 'home' });
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(result.current.userApproved).toBe(true);
+    expect(result.current.newUsername).toBe('Alice');
+    expect(JSON.parse(fetch.mock.calls[0][1].body).include_profile).toBe(true);
+    expect(JSON.parse(fetch.mock.calls[1][1].body).select).toBe('avatar_url');
+    await act(async () => finish(Response.json({ data: [{ avatar_url: 'avatar' }] })));
+    expect(result.current.userProfile.avatar_url).toBe('avatar');
+    rerender('profile');
+    await waitFor(() => expect(result.current.userProfile.cover_url).toBe('cover'));
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(fetch.mock.calls[2][1].body).select).toBe('cover_url');
+});
+
+it('does not fetch artwork for a pending account or accept another profile', async () => {
+    localStorage.setItem(key, 'saved');
+    const fetch = vi.fn()
+        .mockResolvedValueOnce(Response.json({ session: { user, profile: { ...user, status: 'pending' }, deferred_images: ['avatar_url'] } }))
+        .mockResolvedValueOnce(Response.json({ session: { user, profile: { id: 'other', is_admin: true } } }));
+    vi.stubGlobal('fetch', fetch);
+    const pending = renderHook(useAuth);
+    await waitFor(() => expect(pending.result.current.userProfile?.status).toBe('pending'));
+    expect(pending.result.current.userApproved).toBe(false);
+    pending.unmount();
+    const mismatch = renderHook(useAuth);
+    await waitFor(() => expect(mismatch.result.current.startupError).toBe(true));
+    expect(mismatch.result.current.userApproved).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(2);
+});
+
 it('hydrates manga from the verified profile without a duplicate read or unchanged writes', async () => {
     vi.useFakeTimers();
     const fetch = vi.fn();

@@ -21,8 +21,8 @@ import { useState } from 'react';
  * Components should migrate to useApp() context hook for narrower subscriptions.
  */
 export default function useAppController() {
-    const auth = useAuth();
     const ui = useUI();
+    const auth = useAuth(ui.tab);
     const content = useContent(auth.user, ui.showToast, ui.tab);
     const details = useDetails();
     const player = usePlayer(auth.userApproved ? auth.user : null, details.media, ui.showToast, auth.userApproved, details.isAnimeContent, details.animeData, content.addToHistory);
@@ -272,13 +272,13 @@ export default function useAppController() {
     const profileCompletion = useMemo(() => {
         let score = 0;
         if (auth.userProfile?.username) score += 20;
-        if (auth.userProfile?.avatar_url) score += 25;
-        if (auth.userProfile?.cover_url) score += 15;
+        if (auth.userProfile?.avatar_url || auth.deferredImages.includes('avatar_url')) score += 25;
+        if (auth.userProfile?.cover_url || auth.deferredImages.includes('cover_url')) score += 15;
         if (content.favorites.length > 0) score += 15;
         if (content.reviews.length > 0) score += 15;
         if (social.friends.length > 0) score += 10;
         return Math.min(100, score);
-    }, [auth.userProfile, content.favorites, content.reviews, social.friends]);
+    }, [auth.userProfile, auth.deferredImages, content.favorites, content.reviews, social.friends]);
 
     // Mood quiz wrapper
     const fetchMoodResults = useCallback(async () => {

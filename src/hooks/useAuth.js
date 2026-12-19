@@ -20,17 +20,30 @@ const DEV_PROFILE = {
     tag: '0000', status: 'approved', is_admin: true,
 };
 
-/**
- * Admin detection (UI only — the server enforces admin rights on every write):
- * 1. profiles.is_admin === true  (database flag, set by the server)
- * 2. email === VITE_ADMIN_EMAIL  (env var — works before profile loads)
- */
+const _isAdminEmail = email => !!(ADMIN_EMAIL && email === ADMIN_EMAIL);
+const _withAdminView = (profile, emailIsAdmin) =>
+    emailIsAdmin ? { ...profile, is_admin: true, status: 'approved' } : profile;
 
-export default function useAuth() {
+function useProfileImage(userId, field, setProfile) {
+    useEffect(() => {
+        if (!userId) return;
+        let active = true;
+        supabase.from('profiles').select(field).eq('id', userId).maybeSingle()
+            .then(({ data }) => {
+                if (!active || !data?.[field]) return;
+                setProfile(prev => prev?.id === userId && !prev[field] ? { ...prev, [field]: data[field] } : prev);
+            })
+            .catch(() => { /* Keep the initials if the image is unavailable. */ });
+        return () => { active = false; };
+    }, [userId, field, setProfile]);
+}
+
+export default function useAuth(tab) {
     const tg = window.Telegram?.WebApp;
     const [user, setUser] = useState(DEV_BYPASS ? DEV_USER : null);
     const [userProfile, setUserProfile] = useState(DEV_BYPASS ? DEV_PROFILE : null);
     const [loading, setLoading] = useState(!DEV_BYPASS);
+    const [deferredImages, setDeferredImages] = useState([]);
     const [startupError, setStartupError] = useState(false);
     const [nameEditOpen, setNameEditOpen] = useState(false);
     const [newUsername, setNewUsername] = useState('');
@@ -52,45 +65,44 @@ export default function useAuth() {
         return userProfile.status === 'approved';
     }, [userProfile, isAdmin]);
 
-    // --- Auth session ---
+    const imageOwner = field => userApproved && deferredImages.includes(field) && !userProfile[field] ? userProfile.id : null;
+    useProfileImage(imageOwner('avatar_url'), 'avatar_url', setUserProfile);
+    useProfileImage(tab === 'profile' && imageOwner('cover_url'), 'cover_url', setUserProfile);
+
     useEffect(() => {
-        if (DEV_BYPASS) return; // local dev: mock user already set, skip Supabase
+        if (DEV_BYPASS) return;
         let active = true;
+        const acceptSession = session => {
+            const next = session?.user ?? null;
+            const profile = session?.profile;
+            const mismatch = !!profile && (!next?.id || profile.id !== next.id);
+            setStartupError(mismatch);
+            setUser(mismatch ? null : next);
+            setUserProfile(profile && !mismatch ? _withAdminView(profile, _isAdminEmail(next.email)) : null);
+            setNewUsername(mismatch ? '' : profile?.username || '');
+            setDeferredImages(Array.isArray(session?.deferred_images) ? session.deferred_images : []);
+            setLoading(false);
+        };
         supabase.auth.getSession().then(({ data: { session }, error }) => {
             if (!active) return;
-            if (error) setStartupError(true);
-            else setUser(session?.user ?? null);
-            setLoading(false);
+            if (error) { setStartupError(true); setLoading(false); }
+            else acceptSession(session);
         }).catch(() => {
             if (active) { setStartupError(true); setLoading(false); }
         });
         const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
             active = false;
-            setStartupError(false);
-            setUser(session?.user ?? null);
-            setUserProfile(null);
-            setLoading(false);
+            acceptSession(session);
         });
         return () => { active = false; subscription.unsubscribe(); };
     }, []);
 
-    /** Check if this email belongs to admin (env var) */
-    const _isAdminEmail = (email) => !!(ADMIN_EMAIL && email === ADMIN_EMAIL);
-
-    /**
-     * Admin flags live server-side: the API sets is_admin/status from
-     * HADES_ADMIN_EMAIL and rejects client attempts to change them.
-     * For the admin email we still surface admin UI locally even if the
-     * profile row predates the flag.
-     */
-    const _withAdminView = (profile, emailIsAdmin) =>
-        emailIsAdmin ? { ...profile, is_admin: true, status: 'approved' } : profile;
-
-    const loadUserProfile = useCallback(async (userId, userEmail) => {
+    const loadUserProfile = useCallback(async (userId, userEmail, isActive = () => true) => {
         if (DEV_BYPASS) return;
         const read = () => supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
         const emailIsAdmin = _isAdminEmail(userEmail);
         const { data: existing, error } = await read();
+        if (!isActive()) return;
         if (error) throw new Error(error.message);
         let profile = existing;
         // Only an explicit empty row set means the profile is missing.
@@ -105,19 +117,23 @@ export default function useAuth() {
             // Another client may have created it in the meantime.
             profile = insertError ? (await read()).data : created;
         }
+        if (!isActive()) return;
+        setDeferredImages([]);
         if (profile?.id !== userId) throw new Error('Не удалось получить профиль');
         setUserProfile(_withAdminView(profile, emailIsAdmin));
         setNewUsername(profile.username || '');
     }, []);
 
     useEffect(() => {
-        if (!user || DEV_BYPASS) return;
-        loadUserProfile(user.id, user.email).catch(() => setStartupError(true));
-    }, [user, loadUserProfile]);
+        if (!user || DEV_BYPASS || userProfile?.id === user.id) return;
+        let active = true;
+        loadUserProfile(user.id, user.email, () => active).catch(() => { if (active) setStartupError(true); });
+        return () => { active = false; };
+    }, [user, userProfile?.id, loadUserProfile]);
 
     const updateUsername = useCallback(async () => {
         if (!user || !newUsername.trim()) return;
-        await supabase.from('profiles').update({ username: newUsername }).eq('id', user.id);
+        await supabase.from('profiles').update({ username: newUsername }).eq('id', user.id).select('id');
         setUserProfile(prev => ({ ...prev, username: newUsername }));
         setNameEditOpen(false);
     }, [user, newUsername]);
@@ -134,7 +150,7 @@ export default function useAuth() {
         const willHide = !cur.includes(key);
         const next = willHide ? [...cur, key] : cur.filter(k => k !== key);
         setUserProfile(prev => ({ ...prev, hidden_items: next }));
-        try { await supabase.from('profiles').update({ hidden_items: next }).eq('id', user.id); }
+        try { await supabase.from('profiles').update({ hidden_items: next }).eq('id', user.id).select('id'); }
         catch (e) { console.warn('hidden_items update failed:', e.message); }
         return willHide;
     }, [user, userProfile]);
@@ -152,7 +168,7 @@ export default function useAuth() {
         if (!file || !user) return;
         const maxSize = 512 * 1024;
         let uploadFile = file;
-        if (file.size > maxSize && file.type.startsWith('image/')) {
+        if (file.size > maxSize && ['image/jpeg', 'image/png'].includes(file.type)) {
             try {
                 const bitmap = await createImageBitmap(file);
                 const maxDim = type === 'cover' ? 1200 : 400;
@@ -161,7 +177,7 @@ export default function useAuth() {
                 const ctx = canvas.getContext('2d');
                 ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
                 const blob = await canvas.convertToBlob({ type: 'image/webp', quality: 0.82 });
-                uploadFile = new File([blob], `${type}.webp`, { type: 'image/webp' });
+                if (blob.size < file.size) uploadFile = new File([blob], `${type}.webp`, { type: blob.type });
             } catch {}
         }
         const path = `${user.id}/${type}_${Date.now()}`;
@@ -169,16 +185,16 @@ export default function useAuth() {
             .from('avatars')
             .upload(path, uploadFile, { upsert: true, contentType: uploadFile.type });
         if (uploadError) {
-            const base64 = await toBase64(file);
+            const base64 = await toBase64(uploadFile);
             setUserProfile(prev => ({ ...prev, [`${type}_url`]: base64 }));
-            await supabase.from('profiles').update({ [`${type}_url`]: base64 }).eq('id', user.id);
+            await supabase.from('profiles').update({ [`${type}_url`]: base64 }).eq('id', user.id).select('id');
             return;
         }
         const { data: urlData } = supabase.storage.from('avatars').getPublicUrl(path);
         const publicUrl = urlData?.publicUrl;
         if (publicUrl) {
             setUserProfile(prev => ({ ...prev, [`${type}_url`]: publicUrl }));
-            await supabase.from('profiles').update({ [`${type}_url`]: publicUrl }).eq('id', user.id);
+            await supabase.from('profiles').update({ [`${type}_url`]: publicUrl }).eq('id', user.id).select('id');
         }
     }, [user]);
 
@@ -213,7 +229,7 @@ export default function useAuth() {
     return {
         tg,
         user, setUser,
-        userProfile, setUserProfile,
+        userProfile, setUserProfile, deferredImages,
         loading, setLoading, startupError,
         isAdmin, userApproved,
         nameEditOpen, setNameEditOpen,

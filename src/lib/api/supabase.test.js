@@ -45,7 +45,7 @@ describe('local auth Firebase adapter', () => {
       'https://hades.20-235-109-146.sslip.io/api/auth/firebase',
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ idToken: 'firebase-id-token' }),
+        body: JSON.stringify({ idToken: 'firebase-id-token', include_profile: true }),
       }),
     );
     expect(localStorage.getItem('hades_local_api_token')).toBe('local-session-token');

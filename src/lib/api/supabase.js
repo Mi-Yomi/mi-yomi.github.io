@@ -25,14 +25,16 @@ async function request(path, body = {}) {
     const headers = { 'Content-Type': 'application/json' };
     const t = token();
     if (t) headers.Authorization = `Bearer ${t}`;
+    const image = body.table === 'profiles' && ['avatar_url', 'cover_url'].includes(body.select);
     const startup = path === '/auth/session' || (body.table === 'profiles' && ['select', 'insert'].includes(body.action));
     const controller = startup ? new AbortController() : null;
-    const timer = controller && setTimeout(() => controller.abort(), 8000);
+    const timer = controller && setTimeout(() => controller.abort(), image ? 30000 : 8000);
     try {
         const res = await fetch(`${HADES_API_URL}${path}`, {
             method: 'POST',
             headers,
             body: JSON.stringify(body),
+            priority: image ? 'low' : 'auto',
             signal: controller?.signal,
         });
         const json = await res.json().catch(() => null);
@@ -62,7 +64,7 @@ async function signInWithFirebaseGoogle() {
     const provider = new GoogleAuthProvider();
     const credential = await signInWithPopup(auth, provider);
     const idToken = await credential.user.getIdToken();
-    const res = await request('/auth/firebase', { idToken });
+    const res = await request('/auth/firebase', { idToken, include_profile: true });
     if (res.error) return { data: null, error: res.error };
     const session = normalizeSession(res.data);
     listeners.forEach(fn => fn('SIGNED_IN', session));
@@ -149,7 +151,7 @@ export const supabase = {
             return { data: { user: res.data.user, session: null }, error: null };
         },
         async signInWithPassword({ email, password }) {
-            const res = await request('/auth/signin', { email, password });
+            const res = await request('/auth/signin', { email, password, include_profile: true });
             if (res.error) return { data: null, error: res.error };
             const session = normalizeSession(res.data);
             listeners.forEach(fn => fn('SIGNED_IN', session));
@@ -158,7 +160,7 @@ export const supabase = {
         async getSession() {
             consumeOAuthTokenFromUrl();
             if (!token()) return { data: { session: null }, error: null };
-            const res = await request('/auth/session', {});
+            const res = await request('/auth/session', { include_profile: true });
             if (res.error?.status === 401 || res.data?.session === null) {
                 setToken('');
                 return { data: { session: null }, error: null };

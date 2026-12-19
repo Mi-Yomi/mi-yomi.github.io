@@ -428,7 +428,7 @@ export default function useManga(showToast, profile) {
             try {
                 await supabase.from('profiles')
                     .update({ manga_state: { v: 1, ts: Date.now(), read: mangaRead, progress: mangaProgress, library: mangaLibrary, seconds: mangaSeconds } })
-                    .eq('id', userId);
+                    .eq('id', userId).select('id');
                 pushedStateRef.current = json;
             } catch (e) { console.warn('Manga state sync failed:', e.message); }
         }, 2000);
@@ -446,7 +446,7 @@ export default function useManga(showToast, profile) {
         const json = JSON.stringify(reading);
         if (json === syncedRef.current) return undefined;
         const t = setTimeout(async () => {
-            try { await supabase.from('profiles').update({ manga_reading: reading }).eq('id', userId); syncedRef.current = json; }
+            try { await supabase.from('profiles').update({ manga_reading: reading }).eq('id', userId).select('id'); syncedRef.current = json; }
             catch (e) { console.warn('Manga sync failed:', e.message); }
         }, 1500);
         return () => clearTimeout(t);

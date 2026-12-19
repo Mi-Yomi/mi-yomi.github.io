@@ -14,7 +14,7 @@ export default function ProfileTab() {
   const [libFilter, setLibFilter] = useState('all');
   const {
     favorites, history, reviews, collections, friendRequests,
-    profileTab, setProfileTab, tg, profileCompletion, userProfile,
+    profileTab, setProfileTab, tg, profileCompletion, userProfile, deferredImages,
     librarySort, setLibrarySort, sortItems, openDetails,
     toggleFavorite, reviewPosters, IMG,
     saveCollection, deleteCollection,
@@ -61,7 +61,7 @@ export default function ProfileTab() {
                 </div>
                 <div className="profile-completion-bar"><div className="profile-completion-fill" style={{width:`${profileCompletion}%`}}></div></div>
                 <div className="profile-completion-hint">
-                    {!userProfile?.avatar_url ? 'Добавьте аватар' : !userProfile?.cover_url ? 'Добавьте обложку' : favorites.length === 0 ? 'Добавьте фильм в избранное' : reviews.length === 0 ? 'Оставьте отзыв' : 'Добавьте друзей'}
+                    {!userProfile?.avatar_url && !deferredImages.includes('avatar_url') ? 'Добавьте аватар' : !userProfile?.cover_url && !deferredImages.includes('cover_url') ? 'Добавьте обложку' : favorites.length === 0 ? 'Добавьте фильм в избранное' : reviews.length === 0 ? 'Оставьте отзыв' : 'Добавьте друзей'}
                 </div>
             </div>
         )}

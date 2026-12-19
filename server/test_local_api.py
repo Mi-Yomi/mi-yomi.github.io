@@ -10,6 +10,7 @@ import tempfile
 import unittest
 import uuid
 from unittest.mock import call, patch
+from http.client import HTTPMessage
 from urllib.error import HTTPError, URLError
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -312,6 +313,71 @@ class SessionTests(unittest.TestCase):
         token = api.make_session(self.c, self.user['id'])
         row = api.get_auth_user(self.c, {'authorization': f'Bearer {token}'})
         self.assertEqual(row['id'], self.user['id'])
+
+    def test_auth_writes_are_visible_before_sending_http_success(self):
+        handler = object.__new__(api.Handler)
+        handler.headers = HTTPMessage()
+        handler.client_address = ('127.0.0.1', 0)
+        credentials = {'email': 'fast@example.invalid', 'password': 'synthetic-example'}
+        observed = []
+
+        def observe(status, payload):
+            with api.db() as reader:
+                if 'session' in payload:
+                    handler.headers['Authorization'] = 'Bearer ' + payload['session']['access_token']
+                registered = reader.execute('select 1 from users where email=?', (credentials['email'],)).fetchone()
+                logged_in = api.get_auth_user(reader, handler.headers)
+                observed.append((status, bool(registered), bool(logged_in)))
+
+        self.c.commit()
+        handler._send = observe
+        handler._read_json = lambda: {**credentials, 'include_profile': True}
+        with patch.object(api, 'rate_limited', return_value=False):
+            for action in ('signup', 'signin', 'signout'):
+                handler.path = '/api/auth/' + action
+                handler.do_POST()
+        self.assertEqual(observed, [(200, True, False), (200, True, True), (200, True, False)])
+
+    def test_session_uses_only_its_own_profile_and_keeps_original_images(self):
+        p = api.get_profile(self.c, self.user['id'])
+        p.update(status='pending', avatar_url='data:image/png;base64,AAAA',
+                 cover_url='data:image/jpeg;base64,' + 'A' * 100000, manga_state={'seconds': 7})
+        api.upsert_row(self.c, 'profiles', p)
+        legacy = api.session_response(self.c, self.user, 'example', {})
+        self.assertEqual(legacy, {'session': {'access_token': 'example', 'user': self.user}, 'user': self.user})
+        with patch.object(api, 'load_rows', side_effect=AssertionError('full table scan')):
+            auth = api.session_response(self.c, self.user, 'example', {'include_profile': True, 'id': 'other'})
+            profile = auth['session']['profile']
+            self.assertEqual(profile['id'], self.user['id'])
+            self.assertEqual(profile['status'], 'pending')
+            self.assertEqual(profile['manga_state'], {'seconds': 7})
+            self.assertNotIn('avatar_url', profile)
+            self.assertNotIn('cover_url', profile)
+            self.assertEqual(auth['session']['deferred_images'], ['avatar_url', 'cover_url'])
+            for field in ('avatar_url', 'cover_url', 'manga_state'):
+                status, res = api.handle_query(self.c, self.user, {
+                    'table': 'profiles', 'select': field,
+                    'filters': [{'op': 'eq', 'key': 'id', 'value': p['id']}]})
+                self.assertEqual((status, res['data']), (200, [{field: p[field]}]))
+            self.assertEqual(api.get_profile(self.c, p['id']), p)
+
+    def test_profile_index_preserves_other_filters_and_missing_row(self):
+        filters = [{'op': 'eq', 'key': 'id', 'value': self.user['id']},
+                   {'op': 'eq', 'key': 'status', 'value': 'rejected'}]
+        status, res = api.handle_query(self.c, self.user, {'table': 'profiles', 'filters': filters})
+        self.assertEqual((status, res['count'], res['data']), (200, 0, []))
+        self.c.execute("delete from rows where table_name='profiles' and id=?", (self.user['id'],))
+        session = api.session_response(self.c, self.user, 'example', {'include_profile': True})['session']
+        self.assertNotIn('profile', session)
+
+    def test_profile_update_can_acknowledge_without_echoing_artwork(self):
+        uid = self.user['id']
+        status, res = api.handle_query(self.c, self.user, {
+            'table': 'profiles', 'action': 'update', 'select': 'id',
+            'values': {'avatar_url': 'data:image/jpeg;base64,AAAA'},
+            'filters': [{'op': 'eq', 'key': 'id', 'value': uid}]})
+        self.assertEqual((status, res), (200, {'count': 1, 'data': [{'id': uid}]}))
+        self.assertEqual(api.get_profile(self.c, uid)['avatar_url'], 'data:image/jpeg;base64,AAAA')
 
     def test_expired_session_rejected_and_deleted(self):
         token = api.make_session(self.c, self.user['id'])
