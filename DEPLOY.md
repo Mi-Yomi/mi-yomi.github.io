@@ -64,8 +64,13 @@ server/deploy/deploy.sh azureuser@20.235.109.146
 server/deploy/deploy.sh            # tar server/ → VM, install.sh, restart hades
 ```
 
-или вручную: скопировать `server/local-api.py` в `/opt/hades/app/` и
-`sudo systemctl restart hades`.
+Установщик проверяет доступ к PyJWT и поддержку RS256 от имени службы `hades`. При ошибке он останавливается до замены файла API и перезапуска службы. Для проверки уже установленного пакета на VM выполните
+
+```bash
+sudo -u hades /opt/hades/venv/bin/python -IB -c 'from jwt import PyJWKSet, PyJWTError, decode, get_unverified_header, algorithms; print("RS256" in algorithms.get_default_algorithms())'
+```
+
+Ожидаемый результат — `True`. Если проверка проходит только от root, проверьте права службы на каталог пакета и файлы внутри него.
 
 ## Проверка
 
