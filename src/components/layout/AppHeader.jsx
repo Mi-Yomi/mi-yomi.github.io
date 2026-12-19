@@ -1,84 +1,83 @@
-import { memo, useEffect, useRef } from 'react';
-import { useUIContext } from '../../context/UIContext.jsx';
-import { useAuthContext } from '../../context/AuthContext.jsx';
-import { useContentContext } from '../../context/ContentContext.jsx';
-import { usePlayerContext } from '../../context/PlayerContext.jsx';
+import { useEffect, useRef } from 'react';
+import { useApp } from '../../context/AppContext.jsx';
+import Navigation from './BottomNav.jsx';
 import { I } from '../../lib/icons.jsx';
 
-const NAV_LINKS = [
-    { id: 'home', label: 'Главная' },
-    { id: 'tv', label: 'Сериалы' },
-    { id: 'anime', label: 'Аниме' },
-    { id: 'manga', label: 'Манга', requiresManga: true },
-    { id: 'profile', label: 'Профиль' },
-];
-
-const AppHeader = memo(function AppHeader() {
-    const { tab, setTab } = useUIContext();
-    const { userProfile } = useAuthContext();
-    const { setSearchOpen, detailsOpen, viewingFriend, setViewingFriend, setNotifOpen, unreadNotifCount, friendRequests, mangaEnabled } = useContentContext();
-    const { playerOpen } = usePlayerContext();
-    const headerRef = useRef(null);
-    const tg = window.Telegram?.WebApp;
+export default function AppHeader() {
+    const {
+        tab, goTab, userProfile, query, setQuery, searchOpen, setSearchOpen, detailsOpen, playerOpen,
+        viewingFriend, setNotifOpen, unreadNotifCount, friendRequests, mangaTitle, notifOpen, adminOpen,
+    } = useApp();
+    const header = useRef(null);
+    const input = useRef(null);
+    const hidden = detailsOpen || playerOpen || viewingFriend;
 
     useEffect(() => {
         const content = document.querySelector('.content');
-        if (!headerRef.current) return;
-        // The scroll container is .content on mobile but the window on desktop,
-        // so listen to both and react to whichever is actually scrolling.
-        const handler = () => {
-            const y = Math.max(content?.scrollTop || 0, window.scrollY || 0);
-            headerRef.current?.classList.toggle('scrolled', y > 20);
-        };
-        content?.addEventListener('scroll', handler, { passive: true });
-        window.addEventListener('scroll', handler, { passive: true });
-        handler();
+        const onScroll = () => header.current?.classList.toggle('scrolled', Math.max(content?.scrollTop || 0, window.scrollY) > 20);
+        content?.addEventListener('scroll', onScroll, { passive: true });
+        window.addEventListener('scroll', onScroll, { passive: true });
+        onScroll();
         return () => {
-            content?.removeEventListener('scroll', handler);
-            window.removeEventListener('scroll', handler);
+            content?.removeEventListener('scroll', onScroll);
+            window.removeEventListener('scroll', onScroll);
         };
     }, []);
 
-    const goTab = (id) => {
-        setTab(id);
-        if (id === 'profile') setViewingFriend(null);
-        tg?.HapticFeedback?.impactOccurred?.('light');
+    useEffect(() => {
+        if (hidden || mangaTitle || notifOpen || adminOpen) return;
+        const shortcut = e => {
+            if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, textarea, select, [contenteditable], dialog')) return;
+            e.preventDefault();
+            input.current?.focus();
+            setSearchOpen(true);
+        };
+        document.addEventListener('keydown', shortcut);
+        return () => document.removeEventListener('keydown', shortcut);
+    }, [hidden, mangaTitle, notifOpen, adminOpen, setSearchOpen]);
+
+    const onSearchKey = e => {
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            input.current.blur();
+        } else if (e.key === 'ArrowDown' || e.key === 'Enter') {
+            e.preventDefault();
+            setSearchOpen(true);
+            const first = document.querySelector('.catalog-search .tile-open') || document.querySelector('.catalog-search button');
+            first?.focus();
+        }
     };
-
     return (
-        <header ref={headerRef} className={`header ${detailsOpen || playerOpen || viewingFriend ? 'hidden' : ''}`}>
-            <div className="logo-wrap"><span className="logo-sub">Cinema</span><span className="logo-main">HADES</span></div>
-
-            <nav className="header-nav" aria-label="Разделы">
-                {NAV_LINKS.filter(link => !link.requiresManga || mangaEnabled).map(link => (
-                    <button
-                        key={link.id}
-                        className={`header-nav-item ${tab === link.id && !viewingFriend ? 'active' : ''}`}
-                        onClick={() => goTab(link.id)}
-                        aria-current={tab === link.id ? 'page' : undefined}
-                    >
-                        {link.label}
-                        {link.id === 'profile' && friendRequests?.length > 0 && (
-                            <span className="header-nav-badge">{friendRequests.length}</span>
-                        )}
-                    </button>
-                ))}
-            </nav>
-
+        <header ref={header} inert={hidden ? '' : undefined}
+            className={`header ${hidden ? 'hidden' : ''} ${searchOpen ? 'searching' : ''} ${tab === 'list' || tab === 'profile' ? 'solid' : ''}`}>
+            {searchOpen && <button className="header-back" aria-label="Назад" onClick={() => setSearchOpen(false)}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M20 12H4m7-7-7 7 7 7" /></svg>
+            </button>}
+            <button className="brand-home" onClick={() => goTab('home')} aria-label="HADES Cinema">HADES</button>
+            <Navigation desktop />
             <div className="header-actions">
-                <button className="icon-btn notif-bell" onClick={() => { setNotifOpen(true); tg?.HapticFeedback?.impactOccurred?.('light'); }} aria-label="Уведомления">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+                <button className="notif-bell" onClick={() => setNotifOpen(true)} aria-label="Уведомления">
+                    {I.bell}
                     {unreadNotifCount > 0 && <span className="notif-dot" aria-label={`${unreadNotifCount} непрочитанных`}></span>}
                 </button>
-                <button className="icon-btn" onClick={() => setSearchOpen(true)} aria-label="Поиск">{I.search}</button>
-                <button className="header-avatar" onClick={() => goTab('profile')} aria-label="Профиль">
-                    {userProfile?.avatar_url
-                        ? <img src={userProfile.avatar_url} alt="" />
-                        : (userProfile?.username?.[0]?.toUpperCase() || 'U')}
+                <div role="search" className="header-search">
+                    {I.search}
+                    <input ref={input} type="search" className="search-input" placeholder="Поиск" aria-label="Поиск"
+                        autoComplete="off" value={query} onClick={() => setSearchOpen(true)}
+                        onFocus={() => { if (window.innerWidth < 900) setSearchOpen(true); }}
+                        onKeyDown={onSearchKey}
+                        onChange={e => { setSearchOpen(true); setQuery(e.target.value); }} />
+                    {searchOpen && <button aria-label="Очистить поиск" onClick={() => {
+                        setQuery('');
+                        input.current.focus();
+                    }}>{I.x}</button>}
+                </div>
+                <button className="header-avatar" onClick={() => goTab('profile')} aria-label="Профиль"
+                    aria-current={!searchOpen && tab === 'profile' ? 'page' : undefined}>
+                    {userProfile?.avatar_url ? <img src={userProfile.avatar_url} alt="" /> : (userProfile?.username?.[0]?.toUpperCase() || 'U')}
+                    {friendRequests.length > 0 && <span className="nav-badge">{friendRequests.length}</span>}
                 </button>
             </div>
         </header>
     );
-});
-
-export default AppHeader;
+}

@@ -12,68 +12,6 @@
         --header-h: 72px;
     }
 
-    /* ---------- Top navigation bar ---------- */
-    .header {
-        padding: 0 var(--gutter);
-        height: var(--header-h);
-        display: flex;
-        align-items: center;
-        gap: 40px;
-        background: linear-gradient(to bottom, rgba(10,10,10,0.9) 0%, rgba(10,10,10,0) 100%);
-    }
-    .header.scrolled {
-        background: rgba(10,10,10,0.82);
-        backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
-        border-bottom: 1px solid var(--border);
-    }
-    .logo-main { font-size: 24px; }
-    .logo-sub { font-size: 8px; letter-spacing: 4px; }
-
-    /* Desktop inline nav (rendered only on desktop by AppHeader) */
-    .header-nav {
-        display: flex; align-items: center; gap: 6px;
-        margin-right: auto;
-    }
-    .header-nav-item {
-        position: relative;
-        background: none; border: none; cursor: pointer;
-        font-family: inherit; font-size: 15px; font-weight: 600;
-        color: var(--text-secondary);
-        padding: 8px 16px; border-radius: 10px;
-        transition: color var(--transition-fast) ease, background var(--transition-fast) ease;
-    }
-    .header-nav-item:hover { color: var(--text); background: rgba(255,255,255,0.06); }
-    .header-nav-item.active { color: var(--text); }
-    .header-nav-item.active::after {
-        content: ''; position: absolute; left: 16px; right: 16px; bottom: 2px;
-        height: 2px; border-radius: 2px;
-        background: linear-gradient(90deg, var(--accent), #ff6b6b);
-    }
-    .header-nav-badge {
-        position: absolute; top: 2px; right: 6px;
-        min-width: 16px; height: 16px; padding: 0 4px;
-        background: var(--accent); border-radius: 8px;
-        font-size: 9px; font-weight: 800; color: #fff;
-        display: flex; align-items: center; justify-content: center;
-    }
-    /* Header avatar (desktop) */
-    .header-avatar {
-        width: 38px; height: 38px; border-radius: 50%;
-        border: 2px solid var(--border); cursor: pointer; overflow: hidden;
-        background: linear-gradient(135deg, var(--accent), var(--pink));
-        display: flex; align-items: center; justify-content: center;
-        font-size: 15px; font-weight: 800; color: #fff; flex-shrink: 0;
-        transition: border-color var(--transition-fast) ease, transform var(--transition-fast) ease;
-        padding: 0;
-    }
-    .header-avatar:hover { border-color: var(--accent); transform: scale(1.05); }
-    .header-avatar img { width: 100%; height: 100%; object-fit: cover; }
-    .icon-btn { width: 40px; height: 40px; background: rgba(255,255,255,0.06); }
-    .icon-btn:hover { background: rgba(255,255,255,0.14); transform: scale(1.05); }
-
-    /* Hide the mobile bottom nav on desktop */
-    .nav { display: none !important; }
-
     /* ---------- Content shell ---------- */
     .content {
         padding-top: 0;
@@ -98,7 +36,7 @@
     .genre-chips, .tv-genres, .anime-genres { padding: 0 var(--gutter); margin-bottom: 32px; }
     .genre-chip { font-size: 14px; }
 
-    .mood-widget { margin: 0 var(--gutter) 28px; }
+    .mood-widget { width: calc(100% - 2 * var(--gutter)); margin: 0 var(--gutter) 28px; }
     .random-btn { margin: 0 var(--gutter) 24px; max-width: 320px; }
 
     /* ---------- Tab page headers (TV / Anime) ----------
@@ -345,15 +283,4 @@
     .admin-header { margin-bottom: 28px; }
     .admin-header h2 { font-size: 26px; }
     .admin-search-results { max-height: 280px; }
-}
-
-/* ============================================================
-   SEARCH — center the column on desktop instead of edge-to-edge
-   ============================================================ */
-@media (min-width: 900px) {
-    .search-header { justify-content: center; padding-top: 18px; padding-bottom: 16px; }
-    .search-input { flex: 0 1 720px; }
-    .search-quick-filter { max-width: 1120px; margin-left: auto; margin-right: auto; justify-content: center; }
-    .search-results, .search-history { max-width: 1160px; margin-left: auto; margin-right: auto; }
-    .search-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 18px; }
 }

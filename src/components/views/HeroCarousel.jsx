@@ -2,7 +2,7 @@ import { memo, useRef, useCallback } from 'react';
 import { useApp } from '../../context/AppContext.jsx';
 import { BACKDROP } from '../../lib/config.js';
 import { I } from '../../lib/icons.jsx';
-import { ratingColor } from '../../lib/utils.js';
+import { ratingColor, savedTitle } from '../../lib/utils.js';
 
 const HeroCarousel = memo(function HeroCarousel({
     items: externalItems,
@@ -14,7 +14,7 @@ const HeroCarousel = memo(function HeroCarousel({
     btnStyle,
     defaultType,
 }) {
-    const { trending, heroIndex, openDetails, favorites, toggleFavorite, setHeroIndex, dataLoading, catalogError, retryCatalog } = useApp();
+    const { trending, heroIndex, openDetails, favorites, toggleFavorite, watchlist, toggleWatchlist, setHeroIndex, dataLoading, catalogError, retryCatalog } = useApp();
     const tg = window.Telegram?.WebApp;
     const touchRef = useRef({ startX: 0, startY: 0 });
 
@@ -72,7 +72,12 @@ const HeroCarousel = memo(function HeroCarousel({
                             {item.overview && <div className="hero-overview">{item.overview}</div>}
                             <div className="hero-btns">
                                 <button className="hero-btn" style={btnStyle ? { background: btnStyle, color: 'white' } : undefined}>{I.play} Смотреть</button>
-                                {(() => { const fav = favorites.some(f => f.item_id === String(item.id)); return (
+                                <button className="hero-btn secondary hero-list" aria-label="Мой список"
+                                    aria-pressed={!!savedTitle(watchlist, item, type)}
+                                    onClick={e => { e.stopPropagation(); toggleWatchlist(item, type); }}>
+                                    {savedTitle(watchlist, item, type) ? I.check : I.plus} <span>Мой список</span>
+                                </button>
+                                {(() => { const fav = !!savedTitle(favorites, item, type); return (
                                     <button className="hero-btn secondary" onClick={e => { e.stopPropagation(); toggleFavorite(item, type); }}
                                         aria-label={fav ? 'Убрать из избранного' : 'В избранное'} aria-pressed={fav}>
                                         {fav ? I.heartFilled : I.heart}

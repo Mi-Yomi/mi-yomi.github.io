@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/api/tmdb.js';
 import { NSFW_KEYWORDS } from '../lib/config.js';
 import { supabase } from '../lib/api/supabase.js';
 import { GENRE_NAMES, MOOD_MAP } from '../lib/utils.js';
-import { getStoredProgress } from '../lib/utils.js';
+import { getStoredProgress, savedTitle } from '../lib/utils.js';
 
 export default function useContent(user, showToast, tab) {
     const tg = window.Telegram?.WebApp;
@@ -28,7 +28,8 @@ export default function useContent(user, showToast, tab) {
     const [history, setHistory] = useState([]);
     const [reviews, setReviews] = useState([]);
     const [reviewPosters, setReviewPosters] = useState({});
-    const [watchlist, setWatchlist] = useState([]);
+    const [watchlistRows, setWatchlist] = useState([]);
+    const watchlist = useMemo(() => watchlistRows.filter(row => row.user_id === user?.id), [watchlistRows, user]);
 
     // Total row counts for the profile stats. The lists above are capped at 30 for
     // display/pagination, so their `.length` can't be used as the real total — these
@@ -127,46 +128,51 @@ export default function useContent(user, showToast, tab) {
     }, []);
 
     const loadWatchlist = useCallback(async (userId) => {
-        const { data } = await supabase.from('watchlist').select('*').eq('user_id', userId).order('created_at', { ascending: false });
+        const { data } = await supabase.from('watchlist').select('*').eq('user_id', userId)
+            .order('created_at', { ascending: false }).catch(() => ({}));
         if (data) setWatchlist(data);
-    }, []);
+        else showToast('Не удалось загрузить закладки');
+    }, [showToast]);
 
-    const toggleFavorite = useCallback(async (item, type) => {
-        if (!user) return;
-        const isFav = favorites.some(f => f.item_id === String(item.id));
-        if (isFav) {
+    const pending = useRef(new Set());
+    const toggleSaved = useCallback(async (table, item, type = 'movie') => {
+        if (!user) return false;
+        const key = [user.id, table, type, item.id].join(':');
+        if (pending.current.has(key)) return false;
+        pending.current.add(key);
+        const favorite = table === 'favorites';
+        const existing = savedTitle(favorite ? favorites : watchlist, item, type);
+        const setItems = favorite ? setFavorites : setWatchlist;
+        const row = {
+            user_id: user.id, item_id: String(item.id), media_type: type, title: item.title || item.name,
+            poster_path: item.poster_path, backdrop_path: item.backdrop_path,
+            vote_average: item.vote_average, release_date: item.release_date || item.first_air_date,
+        };
+        try {
+            if (!(import.meta.env.DEV && import.meta.env.VITE_DEV_BYPASS === 'on')) {
+                const query = supabase.from(table);
+                const { error } = existing
+                    ? await query.delete().eq('user_id', user.id).eq('item_id', row.item_id).eq('media_type', type)
+                    : await query.insert(row);
+                if (error) throw error;
+            }
+            setItems(prev => existing ? prev.filter(i => i !== existing) : [row, ...prev]);
+            if (favorite) setFavCount(c => Math.max(0, c + (existing ? -1 : 1)));
             tg?.HapticFeedback?.impactOccurred?.('light');
-            await supabase.from('favorites').delete().eq('user_id', user.id).eq('item_id', String(item.id));
-            setFavorites(prev => prev.filter(f => f.item_id !== String(item.id)));
-            setFavCount(c => Math.max(0, c - 1));
-            showToast('Убрано из избранного');
-        } else {
-            tg?.HapticFeedback?.notificationOccurred?.('success');
-            const favItem = { user_id: user.id, item_id: String(item.id), media_type: type, title: item.title || item.name, poster_path: item.poster_path, backdrop_path: item.backdrop_path, vote_average: item.vote_average, release_date: item.release_date || item.first_air_date };
-            await supabase.from('favorites').insert(favItem);
-            setFavorites([favItem, ...favorites]);
-            setFavCount(c => c + 1);
-            showToast('Добавлено в избранное');
+            showToast(favorite
+                ? (existing ? 'Убрано из избранного' : 'Добавлено в избранное')
+                : (existing ? 'Убрано из списка' : 'Добавлено в мой список'));
+            return true;
+        } catch {
+            showToast('Не удалось изменить список');
+            return false;
+        } finally {
+            pending.current.delete(key);
         }
-    }, [user, favorites, showToast, tg]);
+    }, [user, favorites, watchlist, showToast, tg]);
 
-    const toggleWatchlist = useCallback(async (item, type) => {
-        if (!user) return;
-        const isIn = watchlist.some(w => w.item_id === String(item.id));
-        if (isIn) {
-            tg?.HapticFeedback?.impactOccurred?.('light');
-            await supabase.from('watchlist').delete().eq('user_id', user.id).eq('item_id', String(item.id));
-            setWatchlist(prev => prev.filter(w => w.item_id !== String(item.id)));
-            showToast('Убрано из «Буду смотреть»');
-        } else {
-            tg?.HapticFeedback?.notificationOccurred?.('success');
-            const wItem = { user_id: user.id, item_id: String(item.id), media_type: type, title: item.title || item.name, poster_path: item.poster_path, backdrop_path: item.backdrop_path, vote_average: item.vote_average, release_date: item.release_date || item.first_air_date };
-            const { error } = await supabase.from('watchlist').insert(wItem);
-            if (error) { console.error('Watchlist error:', error); return; }
-            setWatchlist([wItem, ...watchlist]);
-            showToast('Буду смотреть!');
-        }
-    }, [user, watchlist, showToast, tg]);
+    const toggleFavorite = useCallback((item, type) => toggleSaved('favorites', item, type), [toggleSaved]);
+    const toggleWatchlist = useCallback((item, type) => toggleSaved('watchlist', item, type), [toggleSaved]);
 
     const addToHistory = useCallback(async (item, type, season = null, episode = null, playerSource = '') => {
         if (!user || !item) return;

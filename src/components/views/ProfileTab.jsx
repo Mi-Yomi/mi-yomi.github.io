@@ -10,9 +10,7 @@ import CollectionModal from '../overlays/CollectionModal.jsx';
 import { LIBRARY_STATUSES } from '../../lib/libraryStatuses.js';
 
 export default function ProfileTab() {
-  const [colModalOpen, setColModalOpen] = useState(false);
-  const [colModalTitle, setColModalTitle] = useState('');
-  const [colModalEditId, setColModalEditId] = useState(null);
+  const [editor, setEditor] = useState(null);
   const [libFilter, setLibFilter] = useState('all');
   const {
     favorites, history, reviews, collections, friendRequests,
@@ -137,7 +135,7 @@ export default function ProfileTab() {
                 </div>
             )}
 
-            {profileTab === 'favorites' && (favorites.length > 0 ? <div className="library-grid">{sortItems(favorites, librarySort).map(f => <Card key={f.item_id} item={{...f, id: f.item_id}} onSelect={openDetails} onFav={toggleFavorite} isFav={true} type={f.media_type} />)}</div> : <div className="library-empty"><div className="library-empty-icon">{I.heart}</div><div className="library-empty-text">Пока ничего не добавлено</div><div className="library-empty-hint">Нажмите на сердце на любом фильме</div></div>)}
+            {profileTab === 'favorites' && (favorites.length > 0 ? <div className="library-grid">{sortItems(favorites, librarySort).map(f => <Card key={f.media_type + ':' + f.item_id} item={{...f, id: f.item_id}} onSelect={openDetails} onFav={toggleFavorite} isFav={true} type={f.media_type} />)}</div> : <div className="library-empty"><div className="library-empty-icon">{I.heart}</div><div className="library-empty-text">Пока ничего не добавлено</div><div className="library-empty-hint">Нажмите на сердце на любом фильме</div></div>)}
             {profileTab === 'history' && (history.length > 0 ? <div className="library-grid">{sortItems(history, librarySort).map(h => <Card key={h.item_id} item={{...h, id: h.item_id}} onSelect={openDetails} onFav={toggleFavorite} isFav={favorites.some(fav => fav.item_id === h.item_id)} type={h.media_type} />)}</div> : <div className="library-empty"><div className="library-empty-icon">{I.clock}</div><div className="library-empty-text">История пуста</div><div className="library-empty-hint">Начните смотреть — всё появится здесь</div></div>)}
 
             {profileTab === 'reviews' && (reviews.length > 0 ? reviews.map(r => {
@@ -162,7 +160,7 @@ export default function ProfileTab() {
 
             {profileTab === 'collections' && (
                 <div>
-                    <button className="collection-create-btn" onClick={() => { setColModalTitle(''); setColModalEditId(null); setColModalOpen(true); }}>{I.plus} Создать коллекцию</button>
+                    <button className="collection-create-btn" onClick={() => setEditor({})}>{I.plus} Создать коллекцию</button>
                     {collections.length > 0 ? collections.map(col => (
                         <div key={col.id} className="collection-card">
                             <div className="collection-card-head"><div className="collection-card-title">{col.title}</div><div className="collection-card-count">{(col.items || []).length} шт.</div></div>
@@ -172,7 +170,7 @@ export default function ProfileTab() {
                                 ))}
                             </div>
                             <div style={{display:'flex',gap:6,marginTop:10}}>
-                                <button style={{flex:1,padding:'8px',borderRadius:8,background:'var(--surface-2)',border:'1px solid var(--border)',color:'var(--text)',fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:'inherit',display:'flex',alignItems:'center',justifyContent:'center',gap:4}} onClick={() => { setColModalTitle(col.title); setColModalEditId(col.id); setColModalOpen(true); }}><span className="tab-icon">{I.edit}</span> Изменить</button>
+                                <button style={{flex:1,padding:'8px',borderRadius:8,background:'var(--surface-2)',border:'1px solid var(--border)',color:'var(--text)',fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:'inherit',display:'flex',alignItems:'center',justifyContent:'center',gap:4}} onClick={() => setEditor({ list: col })}><span className="tab-icon">{I.edit}</span> Изменить</button>
                                 <button style={{padding:'8px 12px',borderRadius:8,background:'rgba(229,9,20,0.1)',border:'1px solid rgba(229,9,20,0.2)',color:'var(--accent)',fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:'inherit',display:'flex',alignItems:'center',justifyContent:'center'}} onClick={() => deleteCollection(col.id)}><span className="tab-icon">{I.trash}</span></button>
                             </div>
                         </div>
@@ -239,20 +237,12 @@ export default function ProfileTab() {
 
             {profileTab === 'settings' && <SettingsSection />}
         </div>
-        <CollectionModal
-            isOpen={colModalOpen}
-            onClose={() => setColModalOpen(false)}
-            initialTitle={colModalTitle}
-            title={colModalEditId ? 'Переименовать коллекцию' : 'Новая коллекция'}
-            onSave={(title) => {
-                if (colModalEditId) {
-                    const col = collections.find(c => c.id === colModalEditId);
-                    saveCollection(title, col?.items || [], colModalEditId);
-                } else {
-                    saveCollection(title, []);
-                }
-            }}
-        />
+        {editor && <CollectionModal list={editor.list} onClose={() => setEditor(null)}
+            onSave={async title => {
+                const saved = await saveCollection(title, editor.list?.items || [], editor.list?.id ?? null);
+                if (saved) setEditor(null);
+                return saved;
+            }} />}
     </div>
   );
 }

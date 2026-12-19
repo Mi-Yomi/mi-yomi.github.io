@@ -1,145 +1,124 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api/tmdb.js';
 
-export default function useSearch(_showToast) {
-    const [searchOpen, setSearchOpen] = useState(false);
-    const [query, setQuery] = useState('');
-    const [results, setResults] = useState([]);
-    const [searchLoading, setSearchLoading] = useState(false);
-    const [searchHistory, setSearchHistory] = useState(() => {
-        try { return JSON.parse(localStorage.getItem('hades_search_history') || '[]'); } catch { return []; }
+const HISTORY_KEY = 'hades_search_history';
+const TV_GENRES = { 12: 10759, 28: 10759, 14: 10765, 878: 10765, 10752: 10768 };
+
+function readHistory(key) {
+    if (!key) return [];
+    try {
+        const saved = JSON.parse(localStorage.getItem(key) || '[]');
+        return saved.filter(value => typeof value === 'string' && value.trim()).slice(0, 8);
+    } catch { return []; }
+}
+
+function genreId(type, id) {
+    return type === 'tv' ? TV_GENRES[id] || id : id;
+}
+
+function discoverPath(type, { genre, from, to, rating, sort }) {
+    const date = type === 'tv' ? 'first_air_date' : 'primary_release_date';
+    const params = new URLSearchParams({ sort_by: (sort === 'date' ? date : sort || 'popularity') + '.desc' });
+    if (genre) params.set('with_genres', genreId(type, genre));
+    if (from) params.set(date + '.gte', from + '-01-01');
+    if (to) params.set(date + '.lte', to + '-12-31');
+    if (rating) {
+        params.set('vote_average.gte', rating);
+        params.set('vote_count.gte', 50);
+    }
+    return '/discover/' + type + '?' + params;
+}
+
+// TMDB's text search has no genre or rating parameters. Refine its matches locally.
+function refine(items, type, { genre, from, to, rating, sort }) {
+    if (!items) return null;
+    const date = item => item.release_date || item.first_air_date || '';
+    const matches = items.filter(item => {
+        const year = Number(date(item).slice(0, 4));
+        return (!genre || item.genre_ids?.includes(Number(genreId(type, genre))))
+            && (!from || year >= from) && (!to || (year && year <= to))
+            && (!rating || item.vote_average >= Number(rating));
     });
+    if (sort === 'date') return matches.sort((a, b) => date(b).localeCompare(date(a)));
+    return matches.sort((a, b) => (b[sort] || 0) - (a[sort] || 0));
+}
 
-    // Advanced search / discover
-    const [searchFiltersOpen, setSearchFiltersOpen] = useState(false);
+export default function useSearch(userId) {
+    const historyKey = userId ? HISTORY_KEY + '_' + userId : null;
+    const [searchOpen, changeOpen] = useState(false);
+    const [query, changeQuery] = useState('');
+    const [searchFilters, setSearchFilters] = useState(null);
     const [searchFilterType, setSearchFilterType] = useState('all');
-    const [searchFilterGenre, setSearchFilterGenre] = useState('');
-    const [searchFilterYearFrom, setSearchFilterYearFrom] = useState('');
-    const [searchFilterYearTo, setSearchFilterYearTo] = useState('');
-    const [searchFilterRating, setSearchFilterRating] = useState(0);
-    const [searchFilterSort, setSearchFilterSort] = useState('popularity.desc');
-    const [discoverResults, setDiscoverResults] = useState([]);
-    const abortRef = useRef(null);
+    const [history, setHistory] = useState(() => ({ key: historyKey, terms: readHistory(historyKey) }));
+    const searchHistory = history.terms;
+    useEffect(() => {
+        changeOpen(false);
+        changeQuery('');
+        setHistory({ key: historyKey, terms: readHistory(historyKey) });
+    }, [historyKey]);
+    const [data, setData] = useState(null);
+    const [retry, setRetry] = useState(0);
+    const term = query.trim();
+    const discover = term ? null : searchFilters;
 
-    const addToSearchHistory = useCallback((q) => {
-        if (!q.trim()) return;
-        const updated = [q, ...searchHistory.filter(h => h !== q)].slice(0, 8);
-        setSearchHistory(updated);
-        localStorage.setItem('hades_search_history', JSON.stringify(updated));
-    }, [searchHistory]);
-
-    const clearSearchHistory = useCallback(() => {
-        setSearchHistory([]);
-        localStorage.removeItem('hades_search_history');
+    const setQuery = useCallback(value => {
+        changeQuery(value);
+        if (!value.trim()) {
+            setSearchFilters(null);
+            setSearchFilterType('all');
+        }
     }, []);
 
-    const searchContent = useCallback(async (q) => {
-        // Abort previous request
-        if (abortRef.current) abortRef.current.abort();
+    const setSearchOpen = useCallback(open => {
+        changeOpen(open);
+        if (!open) setQuery('');
+    }, [setQuery]);
 
-        const trimmed = q.trim();
-        if (!trimmed || trimmed.length < 2) {
-            setResults([]);
-            setSearchLoading(false);
-            return;
-        }
-
-        setSearchLoading(true);
-        const controller = new AbortController();
-        abortRef.current = controller;
-
+    useEffect(() => {
+        if (!searchOpen || !historyKey || history.key !== historyKey) return;
         try {
-            // Search movies and TV in parallel for better results when type is 'all'
-            const searchType = searchFilterType;
+            if (searchHistory.length) localStorage.setItem(historyKey, JSON.stringify(searchHistory));
+            else localStorage.removeItem(historyKey);
+        } catch { /* History is still available in memory. */ }
+    }, [searchHistory, searchOpen, historyKey, history.key]);
 
-            if (searchType === 'all') {
-                const [movieData, tvData] = await Promise.all([
-                    api(`/search/movie?query=${encodeURIComponent(trimmed)}`),
-                    api(`/search/tv?query=${encodeURIComponent(trimmed)}`),
-                ]);
+    useEffect(() => {
+        setData(null);
+        if (!searchOpen || (!discover && term.length < 2)) return;
 
-                if (controller.signal.aborted) return;
-
-                const movies = (movieData?.results || []).map(r => ({ ...r, media_type: 'movie' }));
-                const tvShows = (tvData?.results || []).map(r => ({ ...r, media_type: 'tv' }));
-
-                // Merge and rank results
-                const merged = [...movies, ...tvShows]
-                    .filter(r => r.poster_path) // Only items with posters
-                    .sort((a, b) => {
-                        // Exact title match gets priority
-                        const qLower = trimmed.toLowerCase();
-                        const aTitle = (a.title || a.name || '').toLowerCase();
-                        const bTitle = (b.title || b.name || '').toLowerCase();
-                        const aExact = aTitle === qLower || aTitle.startsWith(qLower) ? 1 : 0;
-                        const bExact = bTitle === qLower || bTitle.startsWith(qLower) ? 1 : 0;
-                        if (aExact !== bExact) return bExact - aExact;
-                        // Then by popularity * vote_count (quality signal)
-                        const aScore = (a.popularity || 0) * Math.log10((a.vote_count || 1) + 1);
-                        const bScore = (b.popularity || 0) * Math.log10((b.vote_count || 1) + 1);
-                        return bScore - aScore;
-                    })
-                    .slice(0, 30);
-
-                setResults(merged);
-            } else {
-                const type = searchType === 'tv' ? 'tv' : 'movie';
-                const data = await api(`/search/${type}?query=${encodeURIComponent(trimmed)}`);
-                if (controller.signal.aborted) return;
-                const items = (data?.results || [])
-                    .map(r => ({ ...r, media_type: type }))
-                    .filter(r => r.poster_path)
-                    .slice(0, 30);
-                setResults(items);
+        let active = true;
+        const load = async type => {
+            const path = discover ? discoverPath(type, discover) : '/search/' + type + '?query=' + encodeURIComponent(term);
+            const response = await api(path).catch(() => null);
+            return response?.results?.map(item => ({ ...item, media_type: type })) ?? null;
+        };
+        const timer = setTimeout(async () => {
+            const [movie, tv] = await Promise.all([load('movie'), load('tv')]);
+            if (!active) return;
+            setData({ movie, tv });
+            if (term && (movie?.length || tv?.length)) {
+                setHistory(previous => previous.terms[0] === term ? previous
+                    : { ...previous, terms: [term, ...previous.terms.filter(value => value !== term)].slice(0, 8) });
             }
+        }, term ? 300 : 0);
+        return () => {
+            active = false;
+            clearTimeout(timer);
+        };
+    }, [searchOpen, term, discover, retry]);
 
-            addToSearchHistory(trimmed);
-        } catch (e) {
-            if (e.name !== 'AbortError') console.warn('[HADES] Search error:', e.message);
-        }
-
-        if (!controller.signal.aborted) setSearchLoading(false);
-    }, [addToSearchHistory, searchFilterType]);
-
-    const runDiscover = useCallback(async () => {
-        setSearchLoading(true);
-        const type = searchFilterType === 'tv' ? 'tv' : 'movie';
-        let url = `/discover/${type}?sort_by=${searchFilterSort}`;
-        if (searchFilterGenre) url += `&with_genres=${searchFilterGenre}`;
-        if (searchFilterYearFrom) url += type === 'movie' ? `&primary_release_date.gte=${searchFilterYearFrom}-01-01` : `&first_air_date.gte=${searchFilterYearFrom}-01-01`;
-        if (searchFilterYearTo) url += type === 'movie' ? `&primary_release_date.lte=${searchFilterYearTo}-12-31` : `&first_air_date.lte=${searchFilterYearTo}-12-31`;
-        if (searchFilterRating > 0) url += `&vote_average.gte=${searchFilterRating}&vote_count.gte=50`;
-        const data = await api(url);
-        setDiscoverResults((data?.results || []).map(r => ({ ...r, media_type: type })));
-        setSearchLoading(false);
-    }, [searchFilterType, searchFilterSort, searchFilterGenre, searchFilterYearFrom, searchFilterYearTo, searchFilterRating]);
-
-    // Debounced search (400ms — balanced between responsiveness and API calls)
-    useEffect(() => {
-        const timeout = setTimeout(() => searchContent(query), 400);
-        return () => clearTimeout(timeout);
-    }, [query, searchContent]);
-
-    // Cleanup abort controller
-    useEffect(() => {
-        return () => { if (abortRef.current) abortRef.current.abort(); };
-    }, []);
+    const searchResults = useMemo(() => {
+        if (!term || !data || !searchFilters) return data;
+        return {
+            movie: refine(data.movie, 'movie', searchFilters),
+            tv: refine(data.tv, 'tv', searchFilters),
+        };
+    }, [data, term, searchFilters]);
 
     return {
-        searchOpen, setSearchOpen,
-        query, setQuery,
-        results, setResults,
-        searchLoading, setSearchLoading,
-        searchHistory,
-        searchFiltersOpen, setSearchFiltersOpen,
-        searchFilterType, setSearchFilterType,
-        searchFilterGenre, setSearchFilterGenre,
-        searchFilterYearFrom, setSearchFilterYearFrom,
-        searchFilterYearTo, setSearchFilterYearTo,
-        searchFilterRating, setSearchFilterRating,
-        searchFilterSort, setSearchFilterSort,
-        discoverResults, setDiscoverResults,
-        searchContent, runDiscover,
-        addToSearchHistory, clearSearchHistory,
+        searchOpen, setSearchOpen, query, setQuery,
+        searchFilterType, setSearchFilterType, searchFilters, setSearchFilters,
+        searchHistory, clearSearchHistory: () => setHistory({ key: historyKey, terms: [] }),
+        searchResults, retrySearch: () => setRetry(value => value + 1),
     };
 }

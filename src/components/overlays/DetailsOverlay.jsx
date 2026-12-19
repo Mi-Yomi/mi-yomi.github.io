@@ -1,3 +1,4 @@
+import { savedTitle } from '../../lib/utils.js';
 import { useEffect, useRef, useState } from 'react';
 import Card from '../common/Card.jsx';
 import { useApp } from '../../context/AppContext.jsx';
@@ -210,7 +211,7 @@ export default function DetailsOverlay() {
                     }}>
                         {I.share}
                     </button>
-                    {(() => { const fav = favorites.some(f => f.item_id === String(media.id)); return (
+                    {(() => { const fav = !!savedTitle(favorites, media); return (
                         <button className={`details-fav ${fav ? 'active' : ''}`} onClick={() => toggleFavorite(media, media.media_type)}
                             aria-label={fav ? 'Убрать из избранного' : 'В избранное'} aria-pressed={fav}>{fav ? I.heartFilled : I.heart}</button>
                     ); })()}
@@ -309,10 +310,10 @@ export default function DetailsOverlay() {
                         </button>
                     </div>
                     <div className="details-action-row">
-                        <button className={`play-main-btn secondary font-sm ${watchlist.some(w => w.item_id === String(media.id)) ? 'watchlist-active' : ''}`} onClick={() => toggleWatchlist(media, media.media_type)}>
-                            {I.bookmark} {watchlist.some(w => w.item_id === String(media.id)) ? 'В списке' : 'Буду смотреть'}
+                        <button className={`play-main-btn secondary font-sm ${savedTitle(watchlist, media) ? 'watchlist-active' : ''}`} onClick={() => toggleWatchlist(media, media.media_type)}>
+                            {I.bookmark} {savedTitle(watchlist, media) ? 'В списке' : 'Мой список'}
                         </button>
-                        <button className="play-main-btn secondary font-sm" onClick={() => setAddToCollectionItem({ id: media.id, title: media.title || media.name, poster_path: media.poster_path, media_type: media.media_type, vote_average: media.vote_average })}>
+                        <button className="play-main-btn secondary font-sm" onClick={() => setAddToCollectionItem(media)}>
                             {I.folder} В коллекцию
                         </button>
                     </div>
@@ -374,7 +375,7 @@ export default function DetailsOverlay() {
                             <div className="recs-title">{I.target} Похожие</div>
                             <div className="recs-scroll">
                                 {recommendations.map(r => (
-                                    <Card key={r.id} item={r} onSelect={openDetails} onFav={toggleFavorite} isFav={favorites.some(f => f.item_id === String(r.id))} type={r.media_type || media?.media_type || 'movie'} />
+                                    <Card key={r.id} item={r} onSelect={openDetails} onFav={toggleFavorite} isFav={!!savedTitle(favorites, r, r.media_type || media.media_type)} type={r.media_type || media?.media_type || 'movie'} />
                                 ))}
                             </div>
                         </div>

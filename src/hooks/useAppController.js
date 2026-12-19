@@ -26,12 +26,27 @@ export default function useAppController() {
     const content = useContent(auth.user, ui.showToast, ui.tab);
     const details = useDetails();
     const player = usePlayer(auth.userApproved ? auth.user : null, details.media, ui.showToast, auth.userApproved, details.isAnimeContent, details.animeData, content.addToHistory);
-    const search = useSearch(ui.showToast);
+    const search = useSearch(auth.user?.id);
     const social = useSocial(auth.userApproved ? auth.user : null, ui.showToast);
     const admin = useAdmin(auth.user, auth.isAdmin, ui.showToast);
     const lib = useLibrary(auth.user, ui.showToast);
     const manga = useManga(ui.showToast, auth.userApproved ? auth.userProfile : null);
     const [statusPickerItem, setStatusPickerItem] = useState(null);
+
+    const goTab = id => {
+        search.setSearchOpen(false);
+        social.setViewingFriend(null);
+        ui.setTab(id);
+        auth.tg?.HapticFeedback?.impactOccurred?.('light');
+    };
+
+    const { contentRef } = ui;
+    useEffect(() => {
+        if (search.searchOpen) {
+            window.scrollTo(0, 0);
+            contentRef.current?.scrollTo(0, 0);
+        }
+    }, [search.searchOpen, contentRef]);
 
     // Only sync private lists once approval has been confirmed.
     const { loadFavorites, loadHistory, loadReviews, loadWatchlist } = content;
@@ -162,13 +177,13 @@ export default function useAppController() {
     // ESC key closes topmost overlay (best practice: keyboard accessibility)
     useEffect(() => {
         const handleKeyDown = (e) => {
-            if (e.key !== 'Escape') return;
+            if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
             if (admin.adminOpen) { admin.setAdminOpen(false); return; }
             if (player.playerOpen) { player.closePlayer(); return; }
-            if (search.searchOpen) { search.setSearchOpen(false); return; }
             if (ui.moodOpen) { ui.setMoodOpen(false); return; }
             if (social.notifOpen) { social.setNotifOpen(false); return; }
             if (details.detailsOpen) { details.goBackFromDetails(); return; }
+            if (search.searchOpen) { search.setSearchOpen(false); return; }
         };
         document.addEventListener('keydown', handleKeyDown);
         return () => document.removeEventListener('keydown', handleKeyDown);
@@ -296,6 +311,7 @@ export default function useAppController() {
         ...lib,
         ...manga,
         statusPickerItem, setStatusPickerItem,
+        goTab,
         addReview,
         openRandomMovie,
         profileCompletion,

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/api/supabase.js';
 
+const DEV_BYPASS = import.meta.env.DEV && import.meta.env.VITE_DEV_BYPASS === 'on';
+
 export default function useSocial(user, showToast) {
     const tg = window.Telegram?.WebApp;
     const [friends, setFriends] = useState([]);
@@ -16,11 +18,8 @@ export default function useSocial(user, showToast) {
     const [notifications, setNotifications] = useState([]);
     const [notifOpen, setNotifOpen] = useState(false);
 
-    // Collections
-    const [collections, setCollections] = useState([]);
-    const [collectionModalOpen, setCollectionModalOpen] = useState(false);
-    const [editingCollection, setEditingCollection] = useState(null);
-    const [collectionTitle, setCollectionTitle] = useState('');
+    const [collectionRows, setCollections] = useState([]);
+    const collections = useMemo(() => collectionRows.filter(row => row.user_id === user?.id), [collectionRows, user]);
     const [addToCollectionItem, setAddToCollectionItem] = useState(null);
 
     // Reactions
@@ -117,74 +116,45 @@ export default function useSocial(user, showToast) {
         } catch (e) { console.warn('Failed to mark notifications read:', e.message); }
     }, [user]);
 
-    // Collections
-    //
-    // Every mutation updates the local `collections` state optimistically and
-    // persists to Supabase in the background. We deliberately do NOT re-read the
-    // whole table after each write (the previous code called loadCollections()
-    // after every mutation): when there is no Supabase auth session — e.g. the
-    // local dev-bypass, where auth.uid() is null and RLS rejects the write — that
-    // re-read returned an empty list and wiped every change, so collections looked
-    // completely broken while favorites/library (which already update optimistically)
-    // kept working. loadCollections() now only runs on login to hydrate state.
     const loadCollections = useCallback(async () => {
-        if (!user) return;
-        try {
-            const { data } = await supabase.from('user_collections').select('*').eq('user_id', user.id).order('created_at', { ascending: false });
-            if (data) setCollections(data);
-        } catch (e) { console.warn('Failed to load collections:', e.message); }
-    }, [user]);
+        if (!user || DEV_BYPASS) return;
+        const { data, error } = await supabase.from('user_collections').select('*').eq('user_id', user.id).order('created_at', { ascending: false }).catch(error => ({ error }));
+        if (error) showToast('Не удалось загрузить списки');
+        else setCollections(data);
+    }, [user, showToast]);
 
     const saveCollection = useCallback(async (title, items, id = null) => {
-        if (!user || !title.trim()) return;
-        const cleanTitle = title.trim();
-        const cleanItems = items || [];
-        if (id) {
-            // Rename / update an existing collection — optimistic.
-            setCollections(prev => prev.map(c => c.id === id ? { ...c, title: cleanTitle, items: cleanItems } : c));
-            const { error } = await supabase.from('user_collections').update({ title: cleanTitle, items: cleanItems }).eq('id', id);
-            if (error) console.warn('Collection update failed (kept locally):', error.message);
-            showToast('Коллекция обновлена');
+        if (!user || !title.trim()) return null;
+        const patch = { title: title.trim(), items: items || [] };
+        const row = { ...patch, user_id: user.id, is_public: true };
+        let saved;
+        if (DEV_BYPASS) {
+            saved = { ...row, id: id || crypto.randomUUID() };
         } else {
-            // Create a new collection — insert optimistically with a temporary id,
-            // then swap in the real DB row once the insert returns (real login).
-            const tempId = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `local-${Date.now()}`;
-            const optimistic = { id: tempId, user_id: user.id, title: cleanTitle, items: cleanItems, is_public: true, created_at: new Date().toISOString() };
-            setCollections(prev => [optimistic, ...prev]);
-            const { data, error } = await supabase
-                .from('user_collections')
-                .insert({ user_id: user.id, title: cleanTitle, items: cleanItems, is_public: true })
-                .select()
-                .single();
-            if (error) console.warn('Collection insert failed (kept locally):', error.message);
-            else if (data) setCollections(prev => prev.map(c => c.id === tempId ? data : c));
-            showToast('Коллекция создана');
+            const table = supabase.from('user_collections');
+            const query = id ? table.update(patch).eq('id', id).eq('user_id', user.id) : table.insert(row);
+            const { data, error } = await query.select().single().catch(error => ({ error }));
+            if (error || !data?.id) {
+                showToast('Не удалось сохранить список');
+                return null;
+            }
+            saved = data;
         }
+        setCollections(prev => id ? prev.map(c => c.id === id ? saved : c) : [saved, ...prev]);
+        showToast(id ? 'Список обновлён' : 'Список создан');
         tg?.HapticFeedback?.notificationOccurred?.('success');
+        return saved;
     }, [user, showToast, tg]);
 
     const deleteCollection = useCallback(async (id) => {
-        if (!confirm('Удалить коллекцию?')) return;
+        if (!user || !confirm('Удалить список?')) return;
+        if (!DEV_BYPASS) {
+            const { error } = await supabase.from('user_collections').delete().eq('id', id).eq('user_id', user.id).catch(error => ({ error }));
+            if (error) return showToast('Не удалось удалить список');
+        }
         setCollections(prev => prev.filter(c => c.id !== id));
-        const { error } = await supabase.from('user_collections').delete().eq('id', id);
-        if (error) console.warn('Collection delete failed:', error.message);
-        showToast('Коллекция удалена');
-    }, [showToast]);
-
-    const addItemToCollection = useCallback(async (collectionId, item) => {
-        const col = collections.find(c => c.id === collectionId);
-        if (!col) { setAddToCollectionItem(null); return; }
-        const items = col.items || [];
-        if (items.some(i => String(i.id) === String(item.id))) { showToast('Уже в коллекции'); setAddToCollectionItem(null); return; }
-        const newItem = { id: item.id, title: item.title || item.name, poster_path: item.poster_path, media_type: item.media_type || 'movie', vote_average: item.vote_average };
-        const nextItems = [...items, newItem];
-        setCollections(prev => prev.map(c => c.id === collectionId ? { ...c, items: nextItems } : c));
-        const { error } = await supabase.from('user_collections').update({ items: nextItems }).eq('id', collectionId);
-        if (error) console.warn('Add to collection failed (kept locally):', error.message);
-        showToast('Добавлено в коллекцию');
-        tg?.HapticFeedback?.notificationOccurred?.('success');
-        setAddToCollectionItem(null);
-    }, [collections, showToast, tg]);
+        showToast('Список удалён');
+    }, [user, showToast]);
 
     // Reactions
     const loadMyReactions = useCallback(async () => {
@@ -214,7 +184,7 @@ export default function useSocial(user, showToast) {
         } catch (e) { console.warn('Failed to toggle reaction:', e.message); }
     }, [user, myReactions, tg]);
 
-    // --- Comments under reviews (flat threads). Optimistic like collections:
+    // --- Comments under reviews (flat threads). Optimistic updates:
     // state updates immediately, Supabase write happens in the background.
     const [reviewComments, setReviewComments] = useState({});               // reviewId -> comments[]
     const [reviewCommentsLoading, setReviewCommentsLoading] = useState({}); // reviewId -> bool
@@ -331,15 +301,12 @@ export default function useSocial(user, showToast) {
         notifOpen, setNotifOpen,
         unreadNotifCount,
         collections, setCollections,
-        collectionModalOpen, setCollectionModalOpen,
-        editingCollection, setEditingCollection,
-        collectionTitle, setCollectionTitle,
         addToCollectionItem, setAddToCollectionItem,
         myReactions, setMyReactions,
         loadFriends, loadFriendsActivity, loadFriendProfile,
         searchUser, sendFriendRequest, acceptFriend, declineFriend,
         loadNotifications, markAllNotificationsRead,
-        loadCollections, saveCollection, deleteCollection, addItemToCollection,
+        loadCollections, saveCollection, deleteCollection,
         loadMyReactions, toggleReaction,
         reviewComments, reviewCommentsLoading,
         loadReviewComments, addReviewComment, deleteReviewComment, toggleCommentLike,

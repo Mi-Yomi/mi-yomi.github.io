@@ -1,3 +1,4 @@
+import { savedTitle } from '../../lib/utils.js';
 import Card from './Card.jsx';
 import SkeletonCards from './SkeletonCards.jsx';
 import ScrollRow from './ScrollRow.jsx';
@@ -10,7 +11,7 @@ export default function Section({ title, icon, items, onSelect, onFav, favorites
             <ScrollRow>
                 {!items?.length
                     ? <SkeletonCards count={5} />
-                    : items.map((m, index) => <Card key={m.id} index={index} item={m} onSelect={onSelect} onFav={onFav} isFav={favorites?.some(f => f.item_id === String(m.id))} type={type} onBookmark={onBookmark} isBookmarked={wl?.some(w => w.item_id === String(m.id))} />)
+                    : items.map((m, index) => <Card key={m.media_type + ':' + m.id} index={index} item={m} onSelect={onSelect} onFav={onFav} isFav={!!savedTitle(favorites, m, m.media_type || type)} type={type} onBookmark={onBookmark} isBookmarked={!!savedTitle(wl, m, m.media_type || type)} />)
                 }
             </ScrollRow>
         </div>

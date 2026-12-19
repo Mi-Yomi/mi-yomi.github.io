@@ -92,3 +92,7 @@ export const GENRE_NAMES = {
 };
 
 export const ANIME_GENRE_MAP = { action: 28, romance: 10749, fantasy: 14, comedy: 35, drama: 18 };
+
+export function savedTitle(rows, item, type = item.media_type || 'movie') {
+    return rows?.find(row => String(row.item_id) === String(item.id) && (row.media_type || 'movie') === type);
+}

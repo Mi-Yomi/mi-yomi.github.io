@@ -14,6 +14,7 @@ import ProfileTab from './components/views/ProfileTab.jsx';
 import FriendProfileView from './components/views/FriendProfileView.jsx';
 
 const SearchOverlay = lazy(() => import('./components/overlays/SearchOverlay.jsx'));
+const MyListTab = lazy(() => import('./components/views/MyListTab.jsx'));
 const DetailsOverlay = lazy(() => import('./components/overlays/DetailsOverlay.jsx'));
 const ReviewModal = lazy(() => import('./components/overlays/ReviewModal.jsx'));
 const NameEditModal = lazy(() => import('./components/overlays/NameEditModal.jsx'));
@@ -61,17 +62,21 @@ export default function App() {
         <ErrorBoundary>
             <AppHeader />
             <main className="content" ref={contentRef} onScroll={handleContentScroll}>
-                {tab === 'home' && <HomeTab />}
-                {tab === 'tv' && <TvTab />}
-                {tab === 'anime' && <AnimeTab />}
-                {tab === 'manga' && <MangaTab />}
-                {tab === 'profile' && !viewingFriend && <ProfileTab />}
-                {viewingFriend && <FriendProfileView />}
+                <Suspense fallback={<div className="loader" role="status">Загрузка…</div>}>
+                    {searchOpen ? <SearchOverlay /> : <>
+                        {tab === 'home' && <HomeTab />}
+                        {tab === 'tv' && <TvTab />}
+                        {tab === 'list' && <MyListTab />}
+                        {tab === 'anime' && <AnimeTab />}
+                        {tab === 'manga' && <MangaTab />}
+                        {tab === 'profile' && !viewingFriend && <ProfileTab />}
+                        {viewingFriend && <FriendProfileView />}
+                    </>}
+                </Suspense>
             </main>
             <BottomNav />
             <GlobalUi />
             <Suspense fallback={<OverlayFallback />}>
-                {searchOpen && <SearchOverlay />}
                 {detailsOpen && <DetailsOverlay />}
                 {reviewOpen && <ReviewModal />}
                 {nameEditOpen && <NameEditModal />}

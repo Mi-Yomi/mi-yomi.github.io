@@ -75,3 +75,10 @@
     background: var(--accent); 
     box-shadow: 0 0 10px var(--accent-glow);
 }
+.hero-btn.secondary.hero-list { width: auto; border-radius: 10px; padding: 14px 20px; }
+@media (max-width: 899px) {
+    .hero-btn.secondary { width: 46px; padding: 0; justify-content: center; }
+    .hero-btn.secondary.hero-list { width: 46px; padding: 0; }
+    .hero-list span { display: none; }
+    .hero-btns { gap: 8px; }
+}

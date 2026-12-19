@@ -46,7 +46,7 @@ export default function HomeTab() {
 
         <FriendsActivity />
 
-        {watchlist.length > 0 && <Section title={<>{I.bookmark} Буду смотреть <span className="watchlist-badge">{watchlist.length}</span></>} icon="" items={watchlist.map(w => ({...w, id: w.item_id}))} onSelect={openDetails} onFav={toggleFavorite} favorites={favorites} />}
+        {watchlist.length > 0 && <Section title={<>{I.bookmark} Мой список <span className="watchlist-badge">{watchlist.length}</span></>} icon="" items={watchlist.map(w => ({...w, id: w.item_id}))} onSelect={openDetails} onFav={toggleFavorite} favorites={favorites} />}
 
         {curatedLists.filter(cl => cl.is_active).map(cl => (
             <div key={cl.id} className="section">

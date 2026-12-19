@@ -1,3 +1,4 @@
+import { savedTitle } from '../../lib/utils.js';
 import { memo } from 'react';
 import { useApp } from '../../context/AppContext.jsx';
 import { I } from '../../lib/icons.jsx';
@@ -14,7 +15,7 @@ const UpcomingSection = memo(function UpcomingSection() {
             <ScrollRow>
                 {upcoming.map(m => {
                     const daysUntil = Math.ceil((new Date(m.release_date) - new Date()) / (1000 * 60 * 60 * 24));
-                    const inWatchlist = watchlist.some(w => w.item_id === String(m.id));
+                    const inWatchlist = !!savedTitle(watchlist, m, 'movie');
                     return (
                         <div key={m.id} className="upcoming-card" onClick={() => openDetails(m, 'movie')}>
                             {m.poster_path && <img className="upcoming-poster" src={`${IMG}${m.poster_path}`} alt="" loading="lazy" />}
