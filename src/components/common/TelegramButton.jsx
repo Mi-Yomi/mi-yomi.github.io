@@ -18,7 +18,7 @@ function loadTelegram() {
 
 const labels = { login: 'Войти через Telegram', signup: 'Создать через Telegram', link: 'Привязать Telegram' };
 
-export default function TelegramButton({ action, disabled, onBusy, onStart }) {
+export default function TelegramButton({ action, compact, disabled, onBusy, onStart }) {
     const [challenge, setChallenge] = useState(null);
     const [retry, setRetry] = useState(0);
     const [error, setError] = useState('');
@@ -27,6 +27,7 @@ export default function TelegramButton({ action, disabled, onBusy, onStart }) {
     const timer = useRef();
     const waiting = useRef(false);
     const link = action === 'link';
+    const settingsRow = link && !compact;
 
     // Prepare before the click so mobile browsers allow the popup.
     useEffect(() => {
@@ -84,8 +85,9 @@ export default function TelegramButton({ action, disabled, onBusy, onStart }) {
                 if (!result?.id_token) return finish(result?.error === 'popup_closed' ? '' : 'Telegram не подтвердил вход.');
                 try {
                     setPhase('checking');
-                    const { error } = await supabase.auth.finishTelegram(action, challenge.nonce, result.id_token);
+                    const { data, error } = await supabase.auth.finishTelegram(action, challenge.nonce, result.id_token);
                     if (error) return finish(error.message);
+                    if (link && !data?.linked) return finish('Не удалось подтвердить привязку. Попробуйте ещё раз.');
                     if (link) { setChallenge({ linked: true }); setPhase(''); }
                 } catch { finish('Не удалось связаться с HADES. Повторите попытку.'); }
             });
@@ -96,9 +98,9 @@ export default function TelegramButton({ action, disabled, onBusy, onStart }) {
     const linked = challenge?.linked;
     const label = linked ? 'Telegram привязан' : phase === 'checking' ? 'Проверяем…' : busy ? 'Ожидаем Telegram…' : labels[action];
     return <>
-        <button type="button" className={link ? 'set-row telegram-row' : 'auth-btn auth-telegram'}
-            disabled={disabled || busy || linked} onClick={open}>
-            {link ? <>
+        <button type="button" className={settingsRow ? 'set-row telegram-row' : 'auth-btn auth-telegram'}
+            disabled={disabled || busy || linked} data-linked={linked || undefined} onClick={open}>
+            {settingsRow ? <>
                 <span className="set-row-ic">{I.send}</span>
                 <span className="set-row-text">
                     <span className="set-row-title">{label}</span>
@@ -106,9 +108,9 @@ export default function TelegramButton({ action, disabled, onBusy, onStart }) {
                 </span>
                 {linked && <span className="set-row-ok">{I.checkCircle}</span>}
             </> : <>
-                <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="currentColor">
+                {linked ? I.checkCircle : <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="currentColor">
                     <path d="M21.6 3.4c.8-.3 1.4.2 1.2 1.3L19.4 21c-.2 1.1-1 1.3-1.9.7l-5.3-4-2.6 2.5c-.3.3-.5.5-1 .5l.4-5.5L19 6.3c.4-.4-.1-.6-.6-.3L6 13.8l-5.3-1.7c-1.1-.3-1.1-1.1.2-1.6z" />
-                </svg>
+                </svg>}
                 {label}
             </>}
         </button>

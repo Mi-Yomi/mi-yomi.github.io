@@ -1,8 +1,9 @@
 import { memo } from 'react';
+import TelegramButton from '../common/TelegramButton.jsx';
 import { useApp } from '../../context/AppContext.jsx';
 
 const ProfileHeader = memo(function ProfileHeader() {
-    const { userProfile, handleProfileImage, user, I, setNameEditOpen, favCount, histCount, revCount, friends, setProfileTab } = useApp();
+    const { userProfile, handleProfileImage, user, I, setNameEditOpen, favCount, histCount, revCount, friends, profileTab, setProfileTab } = useApp();
 
     return (
         <>
@@ -21,6 +22,11 @@ const ProfileHeader = memo(function ProfileHeader() {
                     </div>
                 </div>
             </div>
+            {profileTab !== 'settings' && (
+                <div className="profile-telegram" aria-live="polite">
+                    <TelegramButton key={user.id} action="link" compact />
+                </div>
+            )}
             <div className="profile-stats">
                 <div className="profile-stat" onClick={() => setProfileTab('favorites')}><div className="profile-stat-num">{favCount}</div><div className="profile-stat-label">Избранное</div></div>
                 <div className="profile-stat" onClick={() => setProfileTab('history')}><div className="profile-stat-num">{histCount}</div><div className="profile-stat-label">Просмотрено</div></div>
