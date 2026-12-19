@@ -11,7 +11,11 @@ import threading
 import time
 import traceback
 import uuid
+from functools import lru_cache
 from html import unescape
+
+import jwt
+import requests
 
 try:
     import bcrypt
@@ -93,6 +97,10 @@ def init_db():
           email text not null unique,
           password_hash text not null,
           created_at text not null
+        );
+        create table if not exists telegram_links (
+          subject text primary key not null,
+          user_id text unique not null references users(id) on delete cascade
         );
         create table if not exists sessions (
           token text primary key,
@@ -254,6 +262,112 @@ def get_or_create_google_user(c, info):
     }
     upsert_row(c, 'profiles', profile)
     return c.execute('select * from users where id=?', (user_id,)).fetchone()
+
+
+TELEGRAM_ISSUER = 'https://oauth.telegram.org'
+TELEGRAM_CLIENT_ID = os.environ.get('HADES_TELEGRAM_CLIENT_ID', '').strip()
+_telegram_lock = threading.Lock()
+_telegram_challenges = {}
+
+
+@lru_cache(maxsize=1)
+def telegram_keys(period):
+    # requests also handles gzip responses from Telegram.
+    r = requests.get(TELEGRAM_ISSUER + '/.well-known/jwks.json', timeout=5)
+    r.raise_for_status()
+    return jwt.PyJWKSet.from_dict(r.json())
+
+
+def telegram_key(token):
+    header = jwt.get_unverified_header(token)
+    if header.get('alg') != 'RS256' or not isinstance(header.get('kid'), str):
+        raise jwt.InvalidTokenError()
+    return telegram_keys(int(time.monotonic()) // 300)[header['kid']]
+
+
+def telegram_auth(c, headers, body, start):
+    if not re.fullmatch(r'[1-9][0-9]{0,14}', TELEGRAM_CLIENT_ID):
+        return 503, {'error': 'Вход через Telegram не настроен.'}
+    action = body.get('action') if isinstance(body, dict) else None
+    if action not in ('login', 'signup', 'link'):
+        return 400, {'error': 'Некорректный запрос Telegram.'}
+
+    owner = None
+    if action == 'link':
+        owner = get_auth_user(c, headers)
+        if not owner:
+            return 401, {'error': 'Войдите в HADES заново для привязки Telegram.'}
+        if start and c.execute('select 1 from telegram_links where user_id=?', (owner['id'],)).fetchone():
+            return 200, {'linked': True}
+
+    binding = hashlib.sha256(headers['Authorization'].encode()).digest() if owner else None
+    now = time.monotonic()
+    denied = 401, {'error': 'Подтверждение Telegram недействительно. Повторите вход.'}
+    # The API is one ThreadingHTTPServer. A restart invalidates unfinished logins.
+    with _telegram_lock:
+        if start:
+            while _telegram_challenges:
+                first = next(iter(_telegram_challenges))
+                if _telegram_challenges[first][0] > now and len(_telegram_challenges) < 4096:
+                    break
+                del _telegram_challenges[first]
+            nonce = secrets.token_urlsafe(32)
+            _telegram_challenges[nonce] = (now + 300, action, binding)
+            return 200, {'nonce': nonce, 'client_id': TELEGRAM_CLIENT_ID}
+        nonce = body.get('nonce')
+        challenge = _telegram_challenges.pop(nonce, None) if isinstance(nonce, str) else None
+    if not challenge or challenge[0] <= now or challenge[1:] != (action, binding):
+        return denied
+
+    token = body.get('idToken')
+    if not isinstance(token, str) or not 1 <= len(token) <= 16384:
+        return denied
+    try:
+        claims = jwt.decode(token, telegram_key(token), algorithms=['RS256'],
+                            audience=TELEGRAM_CLIENT_ID, issuer=TELEGRAM_ISSUER,
+                            options={'require': ['exp', 'iat', 'sub', 'nonce'], 'strict_aud': True})
+    except OSError:
+        return 503, {'error': 'Нет связи с Telegram. Попробуйте позже.'}
+    except (jwt.PyJWTError, KeyError, ValueError, TypeError, OverflowError):
+        return denied
+    subject = claims['sub']
+    if claims['nonce'] != nonce or not isinstance(subject, str) or not 1 <= len(subject) <= 255:
+        return denied
+
+    # Verify first. Serialize concurrent registrations and recheck a link after network I/O.
+    c.execute('begin immediate')
+    row = c.execute('select u.* from users u join telegram_links t on u.id=t.user_id '
+                    'where t.subject=?', (subject,)).fetchone()
+    if action == 'link':
+        if not get_auth_user(c, headers):
+            return denied
+        if row or c.execute('select 1 from telegram_links where user_id=?', (owner['id'],)).fetchone():
+            return 409, {'error': 'Этот Telegram или профиль HADES уже привязан.'}
+        c.execute('insert into telegram_links(subject,user_id) values(?,?)', (subject, owner['id']))
+        c.commit()
+        return 200, {'linked': True}
+    if action == 'signup':
+        if row:
+            return 409, {'error': 'Telegram уже подключён. Выберите «Войти».'}
+        uid = str(uuid.uuid4())
+        created = now_iso()
+        # users.email is NOT NULL UNIQUE. Never look up Telegram accounts by email.
+        alias = f'tg-{uid}@telegram.invalid'
+        c.execute('insert into users(id,email,password_hash,created_at) values(?,?,?,?)',
+                  (uid, alias, 'oauth_telegram', created))
+        c.execute('insert into telegram_links(subject,user_id) values(?,?)', (subject, uid))
+        name = claims.get('name')
+        upsert_row(c, 'profiles', {
+            'id': uid, 'username': (name.strip()[:64] if isinstance(name, str) else '') or 'Зритель',
+            'tag': str(secrets.randbelow(9000) + 1000), 'created_at': created,
+            'status': default_status(''), 'is_admin': False, 'email': '',
+        })
+        row = c.execute('select * from users where id=?', (uid,)).fetchone()
+    if not row:
+        return 404, {'error': 'Telegram пока не привязан. Войдите как обычно и откройте «Профиль → Настройки → Привязать Telegram». Для нового аккаунта выберите «Создать».'}
+    session = session_response(c, row, make_session(c, row['id']), body)
+    c.commit()
+    return 200, session
 
 
 def redirect_response(handler, location):
@@ -817,12 +931,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         try:
-            body = self._read_json()
-            if path in ('/api/auth/signup', '/api/auth/signin', '/api/auth/firebase'):
+            telegram = path in ('/api/auth/telegram/start', '/api/auth/telegram')
+            if telegram and int(self.headers.get('Content-Length') or 0) > 20000:
+                self._send(413, {'error': 'Запрос слишком большой.'})
+                return
+            if telegram or path in ('/api/auth/signup', '/api/auth/signin', '/api/auth/firebase'):
                 if rate_limited(f'{path}:{self._client_ip()}'):
                     self._send(429, {'error': 'Слишком много попыток. Подожди несколько минут.'})
                     return
+            body = self._read_json()
             with db() as c:
+                if telegram:
+                    self._send(*telegram_auth(c, self.headers, body, path.endswith('/start')))
+                    return
+
                 if path == '/api/auth/signup':
                     email = (body.get('email') or '').strip().lower()
                     password = body.get('password') or ''

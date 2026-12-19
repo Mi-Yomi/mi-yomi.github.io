@@ -66,3 +66,36 @@ describe('local auth Firebase adapter', () => {
     expect(error.message).toContain('Firebase Auth не настроен');
   });
 });
+
+describe('Telegram sign-in', () => {
+  it('stores only the HADES session and notifies the app after verification', async () => {
+    const { supabase } = await import('./supabase.js');
+    const session = { access_token: 'hades-session', user: { id: 'a' }, profile: { id: 'a' } };
+    const listener = vi.fn();
+    supabase.auth.onAuthStateChange(listener);
+    fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ session }) });
+    await supabase.auth.finishTelegram('login', 'challenge', 'proof');
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+      action: 'login', nonce: 'challenge', idToken: 'proof', include_profile: true,
+    });
+    expect(listener).toHaveBeenCalledWith('SIGNED_IN', session);
+    expect(localStorage.getItem('hades_local_api_token')).toBe('hades-session');
+    expect(localStorage.length).toBe(1);
+  });
+
+  it('keeps the current session during linking and failed confirmations', async () => {
+    const { supabase } = await import('./supabase.js');
+    localStorage.setItem('hades_local_api_token', 'original');
+    const listener = vi.fn();
+    supabase.auth.onAuthStateChange(listener);
+    fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ nonce: 'challenge', client_id: '123' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ linked: true }) })
+      .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ error: 'expired' }) });
+    const { data } = await supabase.auth.startTelegram('link');
+    expect(fetch.mock.calls[0][1].headers.Authorization).toBe('Bearer original');
+    expect((await supabase.auth.finishTelegram('link', data.nonce, 'proof')).data.linked).toBe(true);
+    expect((await supabase.auth.finishTelegram('login', data.nonce, 'proof')).error.status).toBe(401);
+    expect(localStorage.getItem('hades_local_api_token')).toBe('original');
+    expect(listener).not.toHaveBeenCalled();
+  });
+});

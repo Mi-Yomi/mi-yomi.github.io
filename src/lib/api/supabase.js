@@ -26,7 +26,7 @@ async function request(path, body = {}) {
     const t = token();
     if (t) headers.Authorization = `Bearer ${t}`;
     const image = body.table === 'profiles' && ['avatar_url', 'cover_url'].includes(body.select);
-    const startup = path === '/auth/session' || (body.table === 'profiles' && ['select', 'insert'].includes(body.action));
+    const startup = path === '/auth/session' || path.startsWith('/auth/telegram') || (body.table === 'profiles' && ['select', 'insert'].includes(body.action));
     const controller = startup ? new AbortController() : null;
     const timer = controller && setTimeout(() => controller.abort(), image ? 30000 : 8000);
     try {
@@ -149,6 +149,19 @@ export const supabase = {
             const res = await request('/auth/signup', { email, password });
             if (res.error) return { data: null, error: res.error };
             return { data: { user: res.data.user, session: null }, error: null };
+        },
+        startTelegram(action) {
+            return request('/auth/telegram/start', { action });
+        },
+        async finishTelegram(action, nonce, idToken) {
+            const res = await request('/auth/telegram', { action, nonce, idToken, include_profile: true });
+            if (res.error || action === 'link') return res;
+            if (!res.data?.session?.access_token || !res.data.session.user?.id) {
+                return { error: { message: 'Не удалось открыть сеанс HADES.' } };
+            }
+            const session = normalizeSession(res.data);
+            listeners.forEach(fn => fn('SIGNED_IN', session));
+            return res;
         },
         async signInWithPassword({ email, password }) {
             const res = await request('/auth/signin', { email, password, include_profile: true });

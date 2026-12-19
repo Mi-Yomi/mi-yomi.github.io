@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for the HADES local API (stdlib only — no bcrypt/google-auth needed).
+"""Unit tests for the HADES local API (install server/requirements.txt first).
 
 Run: python3 server/test_local_api.py
 """
@@ -385,6 +385,115 @@ class SessionTests(unittest.TestCase):
         self.c.execute('update sessions set created_at=? where token=?', (expired, token))
         self.assertIsNone(api.get_auth_user(self.c, {'authorization': f'Bearer {token}'}))
         self.assertIsNone(self.c.execute('select 1 from sessions where token=?', (token,)).fetchone())
+
+
+class TelegramTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        import jwt
+        cls.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        jwk = jwt.algorithms.RSAAlgorithm.to_jwk(cls.key.public_key(), as_dict=True)
+        cls.keys = jwt.PyJWKSet([{**jwk, 'kid': 'test', 'alg': 'RS256'}])
+
+    def setUp(self):
+        api.init_db()
+        with api.db() as c:
+            c.execute('delete from users')
+            self.owner = make_user(c, 'member@example.com')
+            self.token = api.make_session(c, self.owner['id'])
+            self.other = api.make_session(c, make_user(c, 'second@example.com')['id'])
+        for mock in (patch.object(api, 'TELEGRAM_CLIENT_ID', '123456789'),
+                     patch.object(api, 'telegram_keys', return_value=self.keys),
+                     patch.object(api, 'rate_limited', return_value=False),
+                     patch.object(api, 'WHITELIST_ENABLED', True)):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def post(self, body, token='', path='telegram'):
+        h = object.__new__(api.Handler)
+        h.path = '/api/auth/' + path
+        h.headers = HTTPMessage()
+        if token:
+            h.headers['Authorization'] = 'Bearer ' + token
+        h.client_address = ('127.0.0.1', 0)
+        h._read_json = lambda: body
+        h._send = lambda s, p: setattr(h, 'response', (s, p))
+        h.do_POST()
+        return h.response
+
+    def start(self, action, token=''):
+        status, info = self.post({'action': action}, token, 'telegram/start')
+        self.assertEqual(status, 200)
+        return info
+
+    def proof(self, action='login', token='', **claims):
+        import jwt
+        now = int(api.time.time())
+        nonce = self.start(action, token)['nonce']
+        data = {'iss': 'https://oauth.telegram.org', 'aud': '123456789', 'sub': '9000000000000000123',
+                'iat': now, 'exp': now + 3600, 'nonce': nonce, **claims}
+        signed = jwt.encode(data, self.key, algorithm='RS256', headers={'kid': 'test'})
+        return {'nonce': nonce, 'idToken': signed, 'action': action, 'include_profile': True}
+
+    def test_link_then_login_keeps_identity_and_consumes_challenge(self):
+        proof = self.proof('link', self.token)
+        self.assertEqual(self.post(proof, self.token), (200, {'linked': True}))
+        self.assertTrue(self.start('link', self.token)['linked'])
+        self.assertEqual(self.post(proof, self.token)[0], 401)
+        login = self.proof()
+        status, body = self.post(login)
+        self.assertEqual(status, 200)
+        self.assertEqual(body['user'], self.owner)
+        self.assertEqual(body['session']['profile']['status'], 'approved')
+        self.assertNotIn('9000000000000000123', str(body))
+        self.assertEqual(self.post(login)[0], 401)
+        self.assertEqual(self.post(self.proof('link', self.other), self.other)[0], 409)
+
+    def test_link_requires_same_active_session_and_intent(self):
+        self.assertEqual(self.post({'action': 'link'}, path='telegram/start')[0], 401)
+        proof = self.proof('link', self.token)
+        self.assertEqual(self.post(proof, self.other)[0], 401)
+        self.assertEqual(self.post({**self.proof(), 'action': 'link'}, self.token)[0], 401)
+        proof = self.proof('link', self.token)
+        self.post({}, self.token, 'signout')
+        self.assertEqual(self.post(proof, self.token)[0], 401)
+
+    def test_registration_explicit_pending_without_email_merge(self):
+        claims = {'name': 'Example', 'email': 'admin@example.com', 'is_admin': True}
+        self.assertEqual(self.post(self.proof(**claims))[0], 404)
+        status, result = self.post(self.proof('signup', **claims))
+        self.assertEqual(status, 200)
+        p = result['session']['profile']
+        self.assertEqual(p['status'], 'pending')
+        self.assertFalse(p['is_admin'])
+        self.assertNotIn('admin@example.com', str(result))
+        self.assertEqual(self.post(self.proof())[1]['user'], result['user'])
+        self.assertEqual(self.post(self.proof('signup'))[0], 409)
+        with api.db() as c:
+            self.assertEqual(c.execute('select count(*) from users').fetchone()[0], 3)
+
+    def test_invalid_proofs_never_sign_up(self):
+        for claims in ({'iss': 'https://invalid.example'}, {'aud': '111'}, {'exp': 1},
+                       {'nonce': 'wrong'}, {'sub': ''}, {'iat': int(api.time.time()) + 3600}):
+            self.assertEqual(self.post(self.proof('signup', **claims))[0], 401)
+        proof = self.proof('signup')
+        proof['idToken'] = proof['idToken'].rsplit('.', 1)[0] + '.AAAA'
+        self.assertEqual(self.post(proof)[0], 401)
+        proof = self.proof('signup')
+        with patch.object(api.time, 'monotonic', return_value=api.time.monotonic() + 601):
+            self.assertEqual(self.post(proof)[0], 401)
+        with api.db() as c:
+            self.assertEqual(c.execute('select count(*) from users').fetchone()[0], 2)
+            self.assertEqual(c.execute('select count(*) from telegram_links').fetchone()[0], 0)
+
+    def test_unconfigured_and_unavailable(self):
+        with patch.object(api, 'TELEGRAM_CLIENT_ID', ''):
+            self.assertEqual(self.post({'action': 'login'}, path='telegram/start')[0], 503)
+        with patch.object(api, 'telegram_key', side_effect=OSError('private detail')):
+            status, payload = self.post(self.proof('signup'))
+            self.assertEqual(status, 503)
+            self.assertNotIn('private detail', str(payload))
 
 
 class RateLimitTests(unittest.TestCase):

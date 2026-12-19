@@ -41,6 +41,18 @@
     display: flex; align-items: center; justify-content: center; gap: 10px;
 }
 
+.auth-telegram {
+    display: flex; align-items: center; justify-content: center; gap: 9px;
+    background: #086d9e; color: white; box-shadow: none;
+}
+.auth-telegram:hover:not(:disabled) { background: #0876a9; }
+.telegram-row { --tint: #45bafb; width: 100%; text-align: left; color: inherit; background: none; font: inherit; border: 0; }
+.telegram-row:not(:disabled) { cursor: pointer; }
+.telegram-row:hover:not(:disabled) { background: var(--surface-2); }
+.telegram-row .set-row-desc { display: block; }
+.telegram-error { margin: 12px 0; }
+.telegram-cancel { display: block; margin: 4px auto; padding: 10px; background: none; border: 0; color: var(--text-secondary); cursor: pointer; }
+
 /* Password Field Wrapper */
 .auth-password-wrap { position: relative; }
 .auth-password-wrap .auth-input { padding-right: 48px; }

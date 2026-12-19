@@ -86,6 +86,7 @@ ssh azureuser@20.235.109.146 'systemctl status hades caddy hades-backup.timer; s
 | `HADES_SESSION_TTL_DAYS` | срок жизни сессии в днях | `30` |
 | `HADES_AUTH_RATE_LIMIT` / `HADES_AUTH_RATE_WINDOW` | лимит попыток логина на IP / окно (сек) | `20` / `600` |
 | `HADES_ALLOWED_ORIGINS` | CORS-origins через запятую | prod + localhost |
+| `HADES_TELEGRAM_CLIENT_ID` | публичный числовой Client ID для входа через Telegram | пусто, кнопка скрыта |
 | `FIREBASE_PROJECT_ID` | проект Firebase, чьи ID-токены принимает `/api/auth/firebase` (= `VITE_FIREBASE_PROJECT_ID`) | пусто |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | серверный Google OAuth (`/api/auth/google/*`); фронтенд его не использует | пусто |
 | `HADES_OAUTH_STATE_SECRET` | подпись OAuth state (`openssl rand -base64 32`) | случайный при старте |
@@ -98,6 +99,14 @@ ssh azureuser@20.235.109.146 'systemctl status hades caddy hades-backup.timer; s
 и `hdrezka.tv` на 30.10.2026 не прошли проверку. После изменения перезапустите
 `hades`. Доступность главной страницы ещё не означает совместимость: resolver
 должен найти нужное название и извлечь основной iframe, а не трейлер.
+
+## Вход через Telegram на сайте
+
+1. В [BotFather](https://t.me/BotFather) выберите бота и включите Web Login (Login Widget). В Allowed URLs укажите `https://mi-yomi.github.io`. Оставьте алгоритм RS256.
+2. Установите зависимости из `server/requirements.txt` в окружение API. В `/etc/hades/hades.env` укажите только публичный `HADES_TELEGRAM_CLIENT_ID`. Перезапустите `hades`. Боту не нужен доступ к личным сообщениям или телефону. Токен бота и Client Secret для этого способа входа не требуются.
+3. Войдите в существующий профиль обычным способом. Откройте «Профиль → Настройки → Привязать Telegram». Подтвердите привязку в Telegram, выйдите и нажмите «Войти через Telegram». Проверьте имя и библиотеку. Для отдельного нового профиля используйте «Создать → Создать через Telegram». Действуют обычные правила одобрения.
+
+Сервер проверяет одноразовый запрос и [подпись Telegram](https://core.telegram.org/bots/telegram-login#validating-id-tokens). Привязки хранятся в отдельной таблице `telegram_links`. Перезапуск службы отменяет незавершённые попытки. Чтобы отключить вход через Telegram, очистите значение `HADES_TELEGRAM_CLIENT_ID` и перезапустите службу. Существующие привязки останутся в базе.
 
 ## Бэкапы и перенос базы
 
@@ -126,4 +135,4 @@ Supabase больше не используется ни одним из них.
 повторяет форму вызовов Supabase, но работает с HADES API; подробности — в
 `mobile/README.md`.
 
-Локальная проверка кода: `python3 server/test_local_api.py`.
+Для локальной проверки установите зависимости в виртуальное окружение командой `python3 -m pip install -r server/requirements.txt` и запустите `python3 server/test_local_api.py`.

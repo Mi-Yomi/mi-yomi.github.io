@@ -1,4 +1,5 @@
 import { useApp } from '../../context/AppContext.jsx';
+import TelegramButton from '../common/TelegramButton.jsx';
 import { I } from '../../lib/icons.jsx';
 
 // One settings row: tinted icon chip + title/desc + right slot (chevron, switch,
@@ -36,6 +37,7 @@ export default function SettingsSection() {
                     <Row icon={I.edit} tint="var(--blue)" title="Имя" desc={`${userProfile?.username}#${userProfile?.tag}`} onClick={() => setNameEditOpen(true)} />
                     <Row icon={I.camera} tint="var(--purple, #a78bfa)" title="Аватар" desc="Фото профиля" onClick={() => document.querySelector('.profile-avatar-edit input')?.click()} />
                     <Row icon={I.image} tint="var(--gold)" title="Обложка профиля" desc="Баннер на странице профиля" onClick={() => document.querySelector('.profile-cover-edit input')?.click()} />
+                    <TelegramButton key={user.id} action="link" />
                     <Row icon={I.refresh} tint="var(--green)" title="Обновить профиль" desc="Перезагрузить данные из базы" onClick={() => loadUserProfile(user.id, user.email).catch(() => showToast('Не удалось обновить профиль'))} />
                 </div>
             </div>
@@ -70,7 +72,7 @@ export default function SettingsSection() {
             <div className="set-group">
                 <div className="set-group-title">Об аккаунте</div>
                 <div className="set-card">
-                    <Row icon={I.mail} title="Email" desc={user.email} right={null} />
+                    {!user.email?.endsWith('@telegram.invalid') && <Row icon={I.mail} title="Email" desc={user.email} right={null} />}
                     <Row icon={I.hash} title="ID" desc={<span className="set-mono">{user.id}</span>} right={null} />
                 </div>
             </div>
