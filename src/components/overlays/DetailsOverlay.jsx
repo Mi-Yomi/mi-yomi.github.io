@@ -383,7 +383,7 @@ export default function DetailsOverlay() {
                             <div className="recs-title">{I.target} Похожие</div>
                             <div className="recs-scroll">
                                 {recommendations.map(r => (
-                                    <Card key={r.id} item={r} onSelect={openDetails} onFav={toggleFavorite} isFav={!!savedTitle(favorites, r, r.media_type || media.media_type)} type={r.media_type || media?.media_type || 'movie'} />
+                                    <Card key={r.id} item={r} onSelect={openDetails} onFav={toggleFavorite} isFav={!!savedTitle(favorites, r, r.media_type || media.media_type)} type={r.media_type || media?.media_type || 'movie'} onBookmark={toggleWatchlist} isBookmarked={!!savedTitle(watchlist, r, r.media_type || media.media_type)} />
                                 ))}
                             </div>
                         </div>

@@ -5,22 +5,26 @@ import { FALLBACK_SOURCES, isRuSource } from '../lib/playerSources.js';
 import { getStoredProgress, progressKey } from '../lib/utils.js';
 
 function playerPosition(data) {
+    const action = data.event || data.key || data.type;
+    const payload = data.data;
     let value;
-    if (data.event === 'infoDelivery') value = data.info;
-    else if (data.type === 'player' || data.type === 'player:currentTime') value = data.data;
-    else if (['time', 'timeupdate', 'progress', 'kodik_timeupdate'].includes(data.event)
-        || ['time', 'kodik_player_time_update'].includes(data.key) || data.type === 'kodik_player_time_update') {
-        value = data;
+    if (action === 'infoDelivery') value = data.info;
+    else if (['player', 'player:currentTime'].includes(action)) value = payload;
+    else if (['time', 'timeupdate', 'progress', 'kodik_timeupdate', 'kodik_player_time_update'].includes(action)
+        || (data.type === 'PLAYER_EVENT' && payload?.event === 'timeupdate')) {
+        value = payload && typeof payload === 'object' ? payload : data;
     }
     if (!value) return null;
-    const time = Number(value.currentTime ?? value.time ?? value.value ?? value.current ?? value.seconds ?? value.second ?? value.data);
-    const duration = Number(value.duration ?? value.total);
+    const time = Number(typeof value === 'object'
+        ? value.currentTime ?? value.time ?? value.value ?? value.current ?? value.seconds ?? value.second ?? value.data
+        : value);
+    const duration = Number(value.duration ?? value.total ?? data.duration);
     return Number.isFinite(time) ? { time, duration: Number.isFinite(duration) ? duration : 0 } : null;
 }
 
 
 
-export default function usePlayer(user, media, showToast, userApproved, isAnimeContent, animeData, addToHistory) {
+export default function usePlayer(user, media, showToast, userApproved, isAnimeContent, animeData, addToHistory, loadHistory) {
     const tg = window.Telegram?.WebApp;
     const [playerUrl, setPlayerUrl] = useState('');
     const [currentSeason, setCurrentSeason] = useState(1);
@@ -42,10 +46,7 @@ export default function usePlayer(user, media, showToast, userApproved, isAnimeC
     const rutubePlaying = useRef(false);
     const durationHint = useRef(0);
 
-    // Hydrate continue-watching positions from the server once per login so the
-    // list survives device switches (saveProgress has been upserting to
-    // watch_progress for a while, but nothing ever read it back until now).
-    // progressVersion bumps so memoised "Продолжить" rows recompute.
+    // Remote positions must refresh the home row even if history has not changed.
     const [progressVersion, setProgressVersion] = useState(0);
     const lastProgressHydrateRef = useRef(0);
     useEffect(() => {
@@ -79,11 +80,14 @@ export default function usePlayer(user, media, showToast, userApproved, isAnimeC
         // Re-hydrate when the tab regains focus after a while (PC tab left open
         // while the user watched on the phone).
         const onVis = () => {
-            if (document.visibilityState === 'visible' && Date.now() - lastProgressHydrateRef.current > 300000) hydrate();
+            if (document.visibilityState === 'visible' && Date.now() - lastProgressHydrateRef.current > 30000) {
+                hydrate();
+                loadHistory(user.id);
+            }
         };
         document.addEventListener('visibilitychange', onVis);
         return () => { cancelled = true; document.removeEventListener('visibilitychange', onVis); };
-    }, [user]);
+    }, [user, loadHistory]);
 
     const skipGeneration = useRef(0);
     const loadSkipData = useCallback(async (mediaItem, type, season, episode) => {
@@ -296,7 +300,7 @@ export default function usePlayer(user, media, showToast, userApproved, isAnimeC
             }
             if (!data || typeof data !== 'object') return;
             if (data.type === 'player:durationChange' || data.event === 'duration' || data.key === 'kodik_player_duration_update') {
-                const seconds = Number(data.data?.duration ?? data.data ?? data.value);
+                const seconds = Number(data.data?.duration ?? data.data ?? data.value ?? data.duration);
                 if (Number.isFinite(seconds) && seconds > 0) durationHint.current = seconds;
                 return;
             }
@@ -311,6 +315,13 @@ export default function usePlayer(user, media, showToast, userApproved, isAnimeC
                     }
                 }
                 if (!rutubePlaying.current) return;
+            }
+            // Some embeds announce playback without publishing a timeline.
+            const action = data.event || data.key || data.type;
+            if (['play', 'playing', 'kodik_player_play', 'player:playStart'].includes(action)
+                || (data.type === 'player:changeState' && data.data?.state === 'playing')
+                || (data.type === 'PLAYER_EVENT' && data.data?.event === 'play')) {
+                recordViewing(currentSeason, currentEpisode, playerSource);
             }
             const pos = playerPosition(data);
             if (!pos || pos.time <= 3) return;

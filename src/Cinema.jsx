@@ -19,7 +19,6 @@ const SearchOverlay = lazy(() => import('./components/overlays/SearchOverlay.jsx
 const MyListTab = lazy(() => import('./components/views/MyListTab.jsx'));
 const DetailsOverlay = lazy(() => import('./components/overlays/DetailsOverlay.jsx'));
 const NameEditModal = lazy(() => import('./components/overlays/NameEditModal.jsx'));
-const MoodOverlay = lazy(() => import('./components/overlays/MoodOverlay.jsx'));
 const NotificationsPanel = lazy(() => import('./components/overlays/NotificationsPanel.jsx'));
 const AdminPanel = lazy(() => import('./components/overlays/AdminPanel.jsx'));
 const MangaDetailsOverlay = lazy(() => import('./components/overlays/MangaDetailsOverlay.jsx'));
@@ -38,7 +37,7 @@ export default function Cinema({ auth, tab, setTab }) {
         isAdmin, viewingFriend,
         showScrollTop, scrollToTop, toasts,
         contentRef, handleContentScroll, mangaTitle, mangaReaderOpen, searchOpen, detailsOpen,
-        reviewOpen, nameEditOpen, moodOpen, notifOpen, addToCollectionItem, adminOpen, statusPickerItem,
+        reviewOpen, nameEditOpen, notifOpen, addToCollectionItem, adminOpen, statusPickerItem,
     } = app;
 
     return (
@@ -64,7 +63,6 @@ export default function Cinema({ auth, tab, setTab }) {
                 {detailsOpen && <DetailsOverlay />}
                 {reviewOpen && <ReviewModal />}
                 {nameEditOpen && <NameEditModal />}
-                {moodOpen && <MoodOverlay />}
                 {notifOpen && <NotificationsPanel />}
                 {addToCollectionItem && <CollectionAddMenu />}
                 {adminOpen && isAdmin && <AdminPanel />}

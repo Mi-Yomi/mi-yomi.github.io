@@ -30,14 +30,13 @@
     .card-meta { font-size: 12px; }
 
     .continue-card { width: 360px; }
+    .scroll-top-btn { right: 10px; bottom: 20px; width: 40px; height: 40px; }
     .upcoming-card { width: 220px; }
 
     /* Genre filters get the desktop gutter */
     .genre-chips, .tv-genres, .anime-genres { padding: 0 var(--gutter); margin-bottom: 32px; }
     .genre-chip { font-size: 14px; }
 
-    .mood-widget { width: calc(100% - 2 * var(--gutter)); margin: 0 var(--gutter) 28px; }
-    .random-btn { margin: 0 var(--gutter) 24px; max-width: 320px; }
 
     /* ---------- Tab page headers (TV / Anime) ----------
        The fixed top nav already identifies the section and the hero leads
@@ -234,6 +233,7 @@
 
 /* Wider desktops: cap the cinematic widths so things stay balanced */
 @media (min-width: 1700px) {
+    .scroll-row { scroll-padding-inline: 80px; }
     .scroll-row, .section-head, .genre-chips, .tv-genres, .anime-genres { padding-left: 80px; padding-right: 80px; }
     .hero-slide .hero-content, .hero-content, .hero-dots { left: 80px; }
     .scroll-arrow.left  { left: 16px; }

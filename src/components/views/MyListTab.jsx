@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext.jsx';
 import { IMG_SM } from '../../lib/config.js';
 import { I } from '../../lib/icons.jsx';
@@ -12,31 +12,18 @@ const itemYear = item => Number((item.release_date || item.first_air_date || '')
 const filters = { all: 'Все', movie: 'Фильмы', tv: 'Сериалы', unwatched: 'Не смотрел' };
 
 export default function MyListTab() {
-    const { user, supabase, watchlist, collections, library, history, histCount, toggleWatchlist, saveCollection, deleteCollection } = useApp();
+    const { watchlist, collections, library, history, olderHistory, toggleWatchlist, saveCollection, deleteCollection } = useApp();
     const [selected, setSelected] = useState(null);
     const [filter, setFilter] = useState('all');
     const [sort, setSort] = useState('recent');
     const [editor, setEditor] = useState(null);
-    const [olderHistory, setOlderHistory] = useState([]);
     const rail = useRef(null);
-
-    // The profile only loads the most recent page of history.
-    const needsHistory = user && histCount > history.length && (watchlist.length > 0 || collections.some(c => c.items?.length));
-    useEffect(() => {
-        if (!needsHistory) return;
-        let active = true;
-        supabase.from('history').select('item_id,media_type').eq('user_id', user.id)
-            .order('watched_at', { ascending: false }).range(history.length, histCount - 1)
-            .then(({ data }) => { if (active) setOlderHistory(data?.map(itemKey) ?? null); })
-            .catch(() => { if (active) setOlderHistory(null); });
-        return () => { active = false; };
-    }, [user, supabase, histCount, history.length, needsHistory]);
 
     const main = { id: null, title: 'Мой список', items: watchlist };
     const current = collections.find(c => c.id === selected) || main;
     const items = (current.items || []).map(item => ({ ...item, id: item.item_id ?? item.id }));
     const seen = new Set([...history, ...library.filter(l => l.status !== 'planned')].map(itemKey));
-    if (needsHistory) olderHistory?.forEach(key => seen.add(key));
+    olderHistory?.forEach(item => seen.add(itemKey(item)));
     const groups = {
         all: items,
         movie: items.filter(i => i.media_type !== 'tv'),
@@ -104,7 +91,7 @@ export default function MyListTab() {
                     {I.back}
                 </label>
             </div>
-            {needsHistory && !olderHistory && filter === 'unwatched' && <p role="status">Удалось проверить только недавнюю историю.</p>}
+            {!olderHistory && filter === 'unwatched' && <p role="status">Удалось проверить только недавнюю историю.</p>}
             {visible.length ? (
                 <div className="list-grid">
                     {visible.map(item => <TitleTile key={itemKey(item)} item={item} onRemove={() => remove(item)} />)}

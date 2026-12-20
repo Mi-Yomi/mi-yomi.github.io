@@ -76,11 +76,11 @@ export function DataProvider({ children }) {
     }, []);
 
     useEffect(() => {
-        if (!history.length) { setForYou([]); return; }
+        if (!history.length && !favorites.length && !library.some(r => r.status === 'completed')) { setForYou([]); return; }
         let cancelled = false;
-        recommendations(history, api).then(items => { if (!cancelled) setForYou(items); });
+        recommendations(history, api, favorites, library).then(items => { if (!cancelled) setForYou(items); });
         return () => { cancelled = true; };
-    }, [history]);
+    }, [history, favorites, library]);
 
     useEffect(() => {
         if (!user) return;

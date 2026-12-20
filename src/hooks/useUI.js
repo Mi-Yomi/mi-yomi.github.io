@@ -9,7 +9,6 @@ export default function useUI(tab, setTab) {
     const [animeHeroIndex, setAnimeHeroIndex] = useState(0);
     const [showScrollTop, setShowScrollTop] = useState(false);
     const contentRef = useRef(null);
-    const [randomSpinning, setRandomSpinning] = useState(false);
     const doubleTapRef = useRef({});
 
     // Toast system
@@ -21,8 +20,6 @@ export default function useUI(tab, setTab) {
         setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 2500);
     }, []);
 
-    // Mood quiz state
-    const [moodOpen, setMoodOpen] = useState(false);
     // Genre filter state
     const [homeGenre, setHomeGenre] = useState('all');
     const [tvGenre, setTvGenre] = useState('all');
@@ -63,10 +60,8 @@ export default function useUI(tab, setTab) {
         tvHeroIndex, setTvHeroIndex,
         animeHeroIndex, setAnimeHeroIndex,
         showScrollTop, contentRef,
-        randomSpinning, setRandomSpinning,
         doubleTapRef,
         toasts, showToast,
-        moodOpen, setMoodOpen,
         homeGenre, setHomeGenre,
         tvGenre, setTvGenre,
         animeGenre, setAnimeGenre,

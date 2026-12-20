@@ -5,7 +5,10 @@ import { supabase } from '../lib/api/supabase.js';
 import { recommendations } from '../../mobile/lib/discovery.js';
 import { GENRE_NAMES, getStoredProgress, savedTitle } from '../lib/utils.js';
 
-export default function useContent(user, showToast, tab) {
+const empty = [];
+const genresOf = item => item.genre_ids || item.genres?.map(g => g.id);
+
+export default function useContent(user, showToast, tab, library = empty) {
     const tg = window.Telegram?.WebApp;
 
     // Media catalog
@@ -111,10 +114,12 @@ export default function useContent(user, showToast, tab) {
         if (data) setFavorites(data);
     }, []);
 
+    const historyRequest = useRef(0);
     const clearHistory = async () => {
         if (!user || !confirm('Очистить историю просмотров?')) return;
         const { error } = await supabase.from('history').delete().eq('user_id', user.id);
         if (error) return showToast('Не удалось очистить историю');
+        historyRequest.current++;
         setHistory([]);
         setHistCount(0);
         setForYou([]);
@@ -122,8 +127,10 @@ export default function useContent(user, showToast, tab) {
     };
 
     const loadHistory = useCallback(async (userId) => {
+        const request = ++historyRequest.current;
         let result = await supabase.from('history').select('*', { count: 'exact' }).eq('user_id', userId).order('watched_at', { ascending: false }).limit(30);
         if (result.error) result = await supabase.from('history').select('*', { count: 'exact' }).eq('user_id', userId).limit(30);
+        if (request !== historyRequest.current) return;
         if (result.error) console.error('History load error:', result.error.message);
         if (result.data) setHistory(result.data);
         if (typeof result.count === 'number') setHistCount(result.count);
@@ -155,6 +162,7 @@ export default function useContent(user, showToast, tab) {
         const row = {
             user_id: user.id, item_id: String(item.id), media_type: type, title: item.title || item.name,
             poster_path: item.poster_path, backdrop_path: item.backdrop_path,
+            genre_ids: genresOf(item),
             vote_average: item.vote_average, release_date: item.release_date || item.first_air_date,
         };
         try {
@@ -190,6 +198,7 @@ export default function useContent(user, showToast, tab) {
         const key = String(item.id);
         const kind = type || 'movie';
         const previous = getStoredProgress(key, user.id, kind);
+        const sameEpisode = kind !== 'tv' || (previous?.season === season && previous?.episode === episode);
         const row = {
             user_id: user.id, item_id: key, media_type: kind,
             title: item.title || item.name || 'Без названия',
@@ -197,9 +206,10 @@ export default function useContent(user, showToast, tab) {
             backdrop_path: item.backdrop_path || null,
             vote_average: item.vote_average || 0,
             release_date: item.release_date || item.first_air_date || null,
+            genre_ids: genresOf(item),
             watched_at: new Date().toISOString(),
             last_season: season, last_episode: episode, last_source: playerSource || null,
-            progress: previous?.duration > 0 ? Math.min(100, Math.round(previous.time / previous.duration * 100)) : 0,
+            progress: sameEpisode && previous?.duration > 0 ? Math.min(100, Math.round(previous.time / previous.duration * 100)) : 0,
         };
         const { data, error } = await supabase.from('history')
             .upsert(row, { onConflict: 'user_id,item_id,media_type' }).select().single();
@@ -207,6 +217,7 @@ export default function useContent(user, showToast, tab) {
             showToast('Не удалось сохранить просмотр');
             return false;
         }
+        historyRequest.current++;
         setHistory(prev => [data, ...prev.filter(h => String(h.item_id) !== key || h.media_type !== kind)]);
         const { count } = await supabase.from('history').select('id', { count: 'exact', head: true }).eq('user_id', user.id);
         if (typeof count === 'number') setHistCount(count);
@@ -264,12 +275,40 @@ export default function useContent(user, showToast, tab) {
         return true;
     }, [user, showToast, tg]);
 
+    // The API can put legacy rows without watched_at ahead of the most recent page.
+    // Fetch only keys for exclusion unless those rows displaced actual viewings.
+    const legacyDates = history.some(row => !row.watched_at);
+    const [olderRows, setOlderRows] = useState(empty);
+    const moreHistory = histCount > history.length;
+    const olderHistory = moreHistory ? olderRows : empty;
     useEffect(() => {
-        if (!history.length) { setForYou([]); return; }
+        if (!user || !moreHistory) { setOlderRows(empty); return; }
+        let active = true;
+        const columns = legacyDates
+            ? 'item_id,media_type,title,poster_path,backdrop_path,watched_at,created_at,last_source,last_season,last_episode,progress,genre_ids'
+            : 'item_id,media_type';
+        supabase.from('history').select(columns).eq('user_id', user.id)
+            .order('watched_at', { ascending: false }).range(history.length, histCount - 1)
+            .then(({ data }) => { if (active) setOlderRows(data ?? null); })
+            .catch(() => { if (active) setOlderRows(null); });
+        return () => { active = false; };
+    }, [user, moreHistory, histCount, history, legacyDates]);
+
+    const viewingHistory = useMemo(() => {
+        if (!legacyDates) return history;
+        const rows = [...history, ...(olderHistory || empty)];
+        const date = row => Date.parse(row.watched_at || row.created_at) || 0;
+        return rows.sort((a, b) => date(b) - date(a));
+    }, [history, legacyDates, olderHistory]);
+
+    useEffect(() => {
+        if (!viewingHistory.length && !favorites.length && !library.some(r => r.status === 'completed')) { setForYou([]); return; }
+        if (tab !== 'home') return;
         let cancelled = false;
-        recommendations(history, api).then(items => { if (!cancelled) setForYou(items); });
+        recommendations(viewingHistory, api, favorites, library, olderHistory || empty)
+            .then(items => { if (!cancelled) setForYou(items); });
         return () => { cancelled = true; };
-    }, [history]);
+    }, [viewingHistory, favorites, library, olderHistory, tab]);
 
     // Sort items helper
     const sortItems = useCallback((items, sort) => {
@@ -339,7 +378,7 @@ export default function useContent(user, showToast, tab) {
         dataLoading: !catalogStatus[tab] || catalogStatus[tab] === 'loading',
         catalogError: catalogStatus[tab] === 'error', retryCatalog,
         favorites, setFavorites,
-        history, clearHistory,
+        history, viewingHistory, olderHistory, clearHistory,
         reviews, setReviews,
         watchlist, setWatchlist,
         favCount, histCount, revCount,

@@ -15,7 +15,7 @@ const HeroCarousel = memo(function HeroCarousel({
     defaultType,
 }) {
     const { trending, heroIndex, openDetails, favorites, toggleFavorite, watchlist, toggleWatchlist,
-        setHeroIndex, dataLoading, catalogError, retryCatalog, tab, detailsOpen, moodOpen, notifOpen } = useApp();
+        setHeroIndex, dataLoading, catalogError, retryCatalog, tab, detailsOpen, notifOpen } = useApp();
     const root = useRef(null);
     const [paused, setPaused] = useState(false);
     const [loaded, setLoaded] = useState(false);
@@ -28,7 +28,7 @@ const HeroCarousel = memo(function HeroCarousel({
     const activeIdx = (externalIndex ?? heroIndex) % (maxSlides || 1);
 
     useEffect(() => {
-        if (paused || detailsOpen || moodOpen || notifOpen || maxSlides < 2) return;
+        if (paused || detailsOpen || notifOpen || maxSlides < 2) return;
         const tick = () => {
             const el = root.current;
             if (!el || document.hidden || reducedMotion() || el.getBoundingClientRect().bottom <= 0) return;
@@ -38,7 +38,7 @@ const HeroCarousel = memo(function HeroCarousel({
         };
         const timer = setInterval(tick, tab === 'anime' ? 9000 : tab === 'tv' ? 8000 : 7000);
         return () => clearInterval(timer);
-    }, [tab, maxSlides, setIdx, paused, detailsOpen, moodOpen, notifOpen, activeIdx]);
+    }, [tab, maxSlides, setIdx, paused, detailsOpen, notifOpen, activeIdx]);
 
     const handleTouchStart = useCallback((e) => {
         touchRef.current.startX = e.touches[0].clientX;

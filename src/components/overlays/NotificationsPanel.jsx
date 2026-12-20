@@ -36,7 +36,7 @@ export default function NotificationsPanel() {
     return (
         <dialog className="notif-panel" ref={dialog} aria-labelledby="inbox-title" onClose={() => setNotifOpen(false)}>
             <div className="notif-header">
-                <button className="mood-close" aria-label="Закрыть уведомления" onClick={() => dialog.current.close()}>{I.x}</button>
+                <button className="notif-close" aria-label="Закрыть уведомления" onClick={() => dialog.current.close()}>{I.x}</button>
                 <h2 id="inbox-title" className="notif-header-title">Уведомления</h2>
                 {unreadNotifCount > 0 && <button className="notif-mark-all" disabled={busy} onClick={() => read()}>Прочитать все</button>}
             </div>

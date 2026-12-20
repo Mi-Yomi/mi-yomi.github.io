@@ -20,13 +20,13 @@ import useManga from './useManga.js';
  */
 export default function useAppController(auth, tab, setTab) {
     const ui = useUI(tab, setTab);
-    const content = useContent(auth.userApproved ? auth.user : null, ui.showToast, ui.tab);
+    const lib = useLibrary(auth.user, ui.showToast);
+    const content = useContent(auth.userApproved ? auth.user : null, ui.showToast, ui.tab, lib.library);
     const details = useDetails();
-    const player = usePlayer(auth.userApproved ? auth.user : null, details.media, ui.showToast, auth.userApproved, details.isAnimeContent, details.animeData, content.addToHistory);
+    const player = usePlayer(auth.userApproved ? auth.user : null, details.media, ui.showToast, auth.userApproved, details.isAnimeContent, details.animeData, content.addToHistory, content.loadHistory);
     const search = useSearch(auth.user?.id);
     const social = useSocial(auth.userApproved ? auth.user : null, ui.showToast);
     const admin = useAdmin(auth.user, auth.isAdmin, ui.showToast);
-    const lib = useLibrary(auth.user, ui.showToast);
     const manga = useManga(ui.showToast, auth.userApproved ? auth.userProfile : null);
     const [statusPickerItem, setStatusPickerItem] = useState(null);
 
@@ -149,19 +149,6 @@ export default function useAppController(auth, tab, setTab) {
         return ok;
     }, [details, content, auth.userProfile]);
 
-    // Random movie
-    const openRandomMovie = useCallback(() => {
-        const pool = [...content.popular, ...content.topRated, ...content.trending].filter(m => m.poster_path);
-        if (pool.length === 0) return;
-        ui.setRandomSpinning(true);
-        auth.tg?.HapticFeedback?.impactOccurred?.('medium');
-        setTimeout(() => {
-            const item = pool[Math.floor(Math.random() * pool.length)];
-            details.openDetails(item, item.media_type || 'movie');
-            ui.setRandomSpinning(false);
-        }, 500);
-    }, [content.popular, content.topRated, content.trending, details, ui, auth.tg]);
-
     // Profile completion
     const profileCompletion = useMemo(() => {
         let score = 0;
@@ -204,7 +191,6 @@ export default function useAppController(auth, tab, setTab) {
         statusPickerItem, setStatusPickerItem,
         goTab,
         addReview,
-        openRandomMovie,
         profileCompletion,
         filteredPopular, filteredTopRated,
         filteredTvOnAir, filteredTvPopular, filteredTvTop,

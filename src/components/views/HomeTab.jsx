@@ -13,9 +13,7 @@ import FriendsActivity from './FriendsActivity.jsx';
 export default function HomeTab() {
   const {
     HOME_GENRES, homeGenre, setHomeGenre, tg,
-    setMoodOpen,
-    history, getStoredProgress, openDetails, progressVersion,
-    randomSpinning, openRandomMovie,
+    viewingHistory, library, getStoredProgress, openDetails, progressVersion,
     watchlist, curatedLists, toggleWatchlist,
     forYou, favorites, toggleFavorite,
     filteredPopular, filteredTopRated, dataLoading, filterByGenre,
@@ -34,21 +32,13 @@ export default function HomeTab() {
             ))}
         </div>
 
-        <button className="mood-widget" onClick={() => setMoodOpen(true)}>
-            <div className="mood-widget-title">{I.target} Что посмотреть?</div>
-            <div className="mood-widget-sub">Подберём фильм под настроение за 3 клика</div>
-            <span className="mood-widget-cta">Подобрать {I.back}</span>
-        </button>
+        {viewingHistory.length > 0 && <ContinueSection items={viewingHistory} library={library} onSelect={openDetails} getProgress={getStoredProgress} version={progressVersion} />}
 
-        {history.length > 0 && <ContinueSection title="Продолжить" icon={I.play} items={history} onSelect={openDetails} getProgress={getStoredProgress} version={progressVersion} />}
-
-        <button className={`random-btn ${randomSpinning ? 'spinning' : ''}`} onClick={openRandomMovie}>
-            {I.shuffle} Случайный фильм
-        </button>
+        {forYou.length > 0 && <Section title="Подобрано для вас" icon={I.sparkles} items={filterByGenre(forYou)} onSelect={openDetails} onFav={toggleFavorite} favorites={favorites} onBookmark={toggleWatchlist} watchlist={watchlist} />}
 
         <FriendsActivity />
 
-        {watchlist.length > 0 && <Section title={<>{I.bookmark} Мой список <span className="watchlist-badge">{watchlist.length}</span></>} icon="" items={watchlist.map(w => ({...w, id: w.item_id}))} onSelect={openDetails} onFav={toggleFavorite} favorites={favorites} />}
+        {watchlist.length > 0 && <Section title={<>{I.bookmark} Мой список <span className="watchlist-badge">{watchlist.length}</span></>} icon="" items={watchlist.map(w => ({...w, id: w.item_id}))} onSelect={openDetails} onFav={toggleFavorite} favorites={favorites} onBookmark={toggleWatchlist} watchlist={watchlist} />}
 
         {curatedLists.filter(cl => cl.is_active).map(cl => (
             <div key={cl.id} className="section">
@@ -57,15 +47,13 @@ export default function HomeTab() {
                 </div>
                 <ScrollRow>
                     {(cl.items || []).map(item => (
-                        <Card key={(item.media_type || 'movie') + ':' + item.id} item={item} onSelect={openDetails} onFav={toggleFavorite} isFav={!!savedTitle(favorites, item)} type={item.media_type} />
+                        <Card key={(item.media_type || 'movie') + ':' + item.id} item={item} onSelect={openDetails} onFav={toggleFavorite} isFav={!!savedTitle(favorites, item)} type={item.media_type} onBookmark={toggleWatchlist} isBookmarked={!!savedTitle(watchlist, item)} />
                     ))}
                 </ScrollRow>
             </div>
         ))}
 
         <UpcomingSection />
-
-        {forYou.length > 0 && <Section title="Подобрано для вас" icon={I.sparkles} items={forYou} onSelect={openDetails} onFav={toggleFavorite} favorites={favorites} onBookmark={toggleWatchlist} watchlist={watchlist} />}
 
         <Section title="Популярные" icon={I.flame} items={filteredPopular} onSelect={openDetails} onFav={toggleFavorite} favorites={favorites} loading={dataLoading} onBookmark={toggleWatchlist} watchlist={watchlist} />
         <Section title="Классика Мосфильма · RUTUBE" icon={I.film} items={filterByGenre(MOSFILM_FEATURED)} onSelect={openDetails} onFav={toggleFavorite} favorites={favorites} onBookmark={toggleWatchlist} watchlist={watchlist} />

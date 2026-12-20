@@ -138,6 +138,7 @@ button.friend-card { width: 100%; }
 /* Notifications */
 .notif-bell { position: relative; }
 .notif-dot { position: absolute; top: 6px; right: 6px; width: 10px; height: 10px; background: var(--accent); border-radius: 50%; border: 2px solid var(--bg); }
+.notif-close { width: 40px; height: 40px; border-radius: 50%; background: var(--surface); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; cursor: pointer; color: white; font-size: 16px; }
 .notif-panel {
     width: 100%; height: 100%; max-width: none; max-height: none; padding: 0; border: 0;
     color: var(--text); overscroll-behavior: contain; position: fixed; inset: 0; z-index: 250; background: var(--bg); overflow-y: auto; animation: fadeUp 0.3s; }

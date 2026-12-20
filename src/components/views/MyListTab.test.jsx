@@ -1,6 +1,8 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import MyListTab from './MyListTab.jsx';
+import useContent from '../../hooks/useContent.js';
+import { supabase } from '../../lib/api/supabase.js';
 
 const app = vi.hoisted(() => ({}));
 vi.mock('../../context/AppContext.jsx', () => ({ useApp: () => app }));
@@ -12,12 +14,12 @@ const titles = () => screen.getAllByRole('button', { name: /^(Я|А|Б) / }).map
 beforeEach(() => {
     Object.assign(app, {
         user: { id: 'user' }, watchlist: [movie, tv], favorites: [], collections: [],
-        history: [movie], histCount: 1, library: [{ ...tv, status: 'planned' }],
+        history: [movie], olderHistory: [], histCount: 1, library: [{ ...tv, status: 'planned' }],
         saveCollection: vi.fn(), toggleWatchlist: vi.fn(), openDetails: vi.fn(),
         supabase: { from: vi.fn() },
     });
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 it('filters by both media type and id and opens the original title', () => {
     render(<MyListTab />);
@@ -35,11 +37,31 @@ it('only fetches missing history and accounts for the library', async () => {
     app.library = [{ ...movie, status: 'completed' }];
     app.history = [{ item_id: 1, media_type: 'tv' }];
     const range = vi.fn().mockResolvedValue({ data: [tv] });
-    const query = { select: () => query, eq: () => query, order: () => query, range };
-    app.supabase.from.mockReturnValue(query);
+    const limit = vi.fn().mockResolvedValue({ data: app.history, count: app.histCount });
+    const query = { select: () => query, eq: () => query, order: () => query, range, limit };
+    vi.spyOn(supabase, 'from').mockReturnValue(query);
+    const { result } = renderHook(() => useContent(app.user, vi.fn(), 'list'));
+    await act(async () => result.current.loadHistory(app.user.id));
+    await waitFor(() => expect(result.current.olderHistory).toEqual([tv]));
+    app.olderHistory = result.current.olderHistory;
     render(<MyListTab />);
     await screen.findByRole('button', { name: 'Не смотрел 0' });
     expect(range).toHaveBeenCalledWith(1, 1);
+});
+
+it('restores recent entries displaced by undated rows without changing profile pagination', async () => {
+    const old = { ...movie, created_at: '2021-01-01' };
+    const recent = { ...tv, watched_at: '2026-12-20' };
+    const range = vi.fn().mockResolvedValue({ data: [recent] });
+    const limit = vi.fn().mockResolvedValue({ data: [old], count: 2 });
+    const select = vi.fn(() => query);
+    const query = { select, eq: () => query, order: () => query, range, limit };
+    vi.spyOn(supabase, 'from').mockReturnValue(query);
+    const { result } = renderHook(() => useContent(app.user, vi.fn(), 'list'));
+    await act(async () => result.current.loadHistory(app.user.id));
+    await waitFor(() => expect(result.current.viewingHistory).toEqual([recent, old]));
+    expect(select).toHaveBeenCalledWith(expect.stringContaining('watched_at'));
+    expect(result.current.history).toEqual([old]);
 });
 
 it('sorts by name and year without changing the order saved on the server', () => {

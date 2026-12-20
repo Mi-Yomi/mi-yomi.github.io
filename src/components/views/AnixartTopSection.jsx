@@ -56,12 +56,11 @@ export default function AnixartTopSection() {
                         <button className="card-open" disabled={!!opening} onClick={() => openAnime(rel)} aria-label={'Открыть ' + rel.title_ru} />
                         <div className="card-poster-wrap">
                             <img className="card-poster loaded" src={rel.image} alt={rel.title_ru} loading="lazy" decoding="async" />
-                            {rel.grade > 0 && <div className="card-rating rating-green">{I.star} {rel.grade.toFixed(1)}</div>}
-                            <div className="card-type anime">{rel.category?.name || 'Аниме'}</div>
+                            {rel.grade > 0 && <div className="card-rating">{I.star} {rel.grade.toFixed(1)}</div>}
                         </div>
                         <div className="card-info">
                             <div className="card-title">{rel.title_ru}</div>
-                            <div className="card-meta"><span>{rel.year || '—'}</span></div>
+                            <div className="card-meta"><span>{rel.category?.name || 'Аниме'}</span><span>{rel.year || '—'}</span></div>
                         </div>
                     </div>
                 ))}
